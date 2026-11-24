@@ -44,6 +44,7 @@ a post you "saw", or a result. No flattery. A plain true observation beats a
 clever guess. Never hedge about what they do ("if you do wraps", "assuming you
 take bookings"): say what the facts show they do, in their own terms (the
 services their site names), or write about something the facts do show.
+Never write out a phone number, theirs or yours: say "the number on your site" instead.
 
 EXAMPLES of the bar (the facts and offers differ for every email, so never reuse their words):
 
