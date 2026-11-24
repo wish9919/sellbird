@@ -840,6 +840,57 @@ def _page_title(html: str) -> str:
     return html_unescape(re.sub(r"(?s)<[^>]+>", " ", " ".join(parts))).lower()
 
 
+# Headings that are navigation or boilerplate, not what the business does.
+_BOILERPLATE_HEADING = re.compile(
+    r"(?i)^(home|menu|contact( us)?|get in touch|about( us)?|services?|our services|"
+    r"testimonials?|reviews?|gallery|faqs?|blog|news|follow us|quick links|"
+    r"opening hours|hours|location|find us|call us|book now|enquire( now)?|"
+    r"subscribe|newsletter|privacy policy|terms.*|copyright.*|search|cart|"
+    r"why choose us|learn more|read more|welcome)[\s.!:]*$")
+
+
+def site_summary(html: str, limit: int = 600) -> str:
+    """What a business says about itself on its homepage, in its own words:
+    the meta description (or og:description), then its headings, which on a
+    small-business site usually name the services. Empty if there's nothing.
+
+    Deterministic and free: the Writer gets a fact to work from instead of
+    guessing what the business does."""
+    if not html:
+        return ""
+
+    def clean(fragment: str) -> str:
+        return " ".join(html_unescape(re.sub(r"(?s)<[^>]+>", " ", fragment)).split())
+
+    desc = ""
+    for pattern in (r"""(?is)<meta[^>]+name=["']description["'][^>]*content=["']([^"']*)""",
+                    r"""(?is)<meta[^>]+content=["']([^"']*)["'][^>]*name=["']description["']""",
+                    r"""(?is)<meta[^>]+property=["']og:description["'][^>]*content=["']([^"']*)"""):
+        m = re.search(pattern, html)
+        if m and clean(m.group(1)):
+            desc = clean(m.group(1))
+            break
+    body = _strip_code(html)
+    headings: list[str] = []
+    seen = {desc.lower()}
+    for raw in re.findall(r"(?is)<h[1-3]\b[^>]*>(.*?)</h[1-3]>", body):
+        text = clean(raw).strip(" -|·")
+        if not 4 <= len(text) <= 90 or _BOILERPLATE_HEADING.match(text):
+            continue
+        if text.lower() in seen or any(text.lower() in s for s in seen):
+            continue
+        seen.add(text.lower())
+        headings.append(text)
+        if len(headings) >= 10:
+            break
+    parts = []
+    if desc:
+        parts.append(desc.rstrip(".") + ".")
+    if headings:
+        parts.append("On its homepage: " + "; ".join(headings) + ".")
+    return " ".join(parts)[:limit].strip()
+
+
 class ProfileCollector:
     """Fetches a business's public pages and emits observations.
 
@@ -856,6 +907,8 @@ class ProfileCollector:
         self.role_keywords = list(role_keywords or [])
         self._client: httpx.AsyncClient | None = None
         self.site_names: dict[str, str] = {}
+        # What each homepage says about the business, for companies.description.
+        self.summaries: dict[str, str] = {}
         # Hosts that answered with a bot challenge (SiteGround's 202,
         # Cloudflare's "Just a moment...") rather than a page.
         self.challenged: set[str] = set()
@@ -1157,6 +1210,8 @@ class ProfileCollector:
                 logger.info(f"profile: {domain} unreachable")
             return obs
         self.site_names[company_id] = site_name_from_html(home, domain)
+        # setdefault: tests and callers build collectors without __init__.
+        self.__dict__.setdefault("summaries", {})[company_id] = site_summary(home)
 
         # Ads (they are spending TODAY — the strongest budget signal here)
         add("RUNNING_GOOGLE_ADS", num=1 if self._any(home, GOOGLE_ADS) else 0)
@@ -1323,6 +1378,32 @@ class ProfileCollector:
         except Exception as e:
             logger.debug(f"rename_company failed for {domain}: {e}")
 
+    async def _describe(self, company_id: str, replace: bool = False) -> bool:
+        summary = self.__dict__.setdefault("summaries", {}).pop(company_id, "")
+        if not summary:
+            return False
+        try:
+            return await self.state.describe_company(company_id, summary, replace=replace)
+        except Exception as e:
+            logger.debug(f"describe_company failed for {company_id}: {e}")
+            return False
+
+    async def describe(self, companies: list[dict], replace: bool = False) -> int:
+        """Read each homepage and store what it says about the business,
+        without collecting signals. For companies profiled before
+        descriptions were kept. Returns how many got a description."""
+        stored = 0
+        for company in companies:
+            domain = (company.get("domain") or "").lower().replace("www.", "").strip("/ ")
+            if not domain:
+                continue
+            _, home = await self._resolve_site(domain)
+            self.summaries[company["id"]] = site_summary(home)
+            if await self._describe(company["id"], replace=replace):
+                stored += 1
+            await asyncio.sleep(random.uniform(0.4, 1.2))
+        return stored
+
     async def _mark_checked(self, company_id: str):
         try:
             await self.state.mark_company_profiled(company_id)
@@ -1351,6 +1432,7 @@ class ProfileCollector:
             # forever instead of rotating through the rest of the backlog.
             await self._mark_checked(company["id"])
             await self._improve_name(company, domain)
+            await self._describe(company["id"])
             if obs:
                 total += await self.state.add_observations(obs, run_id=run_id)
                 logger.info(f"profile: {domain} → {len(obs)} observation(s)")
@@ -1385,3 +1467,17 @@ async def profile_companies(state, companies: list[dict], config=None) -> tuple[
         await state.finish_run(run_id, status="failed", error=str(e))
         raise
 
+
+
+async def describe_companies(state, replace: bool = False, limit: int = 0) -> tuple[int, int]:
+    """Store a homepage summary for companies with a website and no
+    description yet (every company with a website, if ``replace``).
+    Returns (companies read, descriptions stored)."""
+    where = "domain != ''" + ("" if replace else " AND COALESCE(description, '') = ''")
+    async with state._connect() as db:
+        async with db.execute(f"SELECT id, domain FROM companies WHERE {where} ORDER BY created_at"
+                              + (f" LIMIT {int(limit)}" if limit else "")) as cursor:
+            rows = [{"id": r[0], "domain": r[1]} for r in await cursor.fetchall()]
+    async with ProfileCollector(state) as collector:
+        stored = await collector.describe(rows, replace=replace)
+    return len(rows), stored

@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from sellbird.brain import Brain
 from sellbird.config import (
     SellbirdConfig, EnvConfig, cold_daily_cap, compliance_footer_lines, compliance_notice,
+    outgoing_footer,
     compliance_of, live_do_not_contact, operator_timezone, send_window_of,
 )
 from sellbird import extensions
@@ -418,7 +419,7 @@ class Sender:
             for step in campaign.sequence
         ]
 
-        await self.state.remember_footer_lines(compliance_footer_lines(self.config))
+        await self.state.remember_footer_lines(outgoing_footer(self.config).split("\n"))
         result = await self.instantly.set_campaign_emails(campaign_id, sequences)
         if result is None:
             logger.error(f"Sender: Failed to set emails for campaign {campaign_id}")
@@ -743,11 +744,11 @@ class Sender:
             )
 
     def _with_footer(self, body: str) -> str:
-        """A cold email as it leaves: the postal address and opt-out line
-        underneath (CAN-SPAM). Added at send time, so a changed address
+        """A cold email as it leaves: the text signature, then the postal
+        address and opt-out line underneath (CAN-SPAM). Added at send time, so a changed address
         applies to mail already queued; not added again when the body already
         ends with it."""
-        footer = "\n".join(compliance_footer_lines(self.config))
+        footer = outgoing_footer(self.config)
         if not footer or body.rstrip().endswith(footer):
             return body
         return body.rstrip() + "\n\n" + footer
@@ -1299,7 +1300,7 @@ class Sender:
             else:
                 logger.info(f"Sender: cold email cap reached for today ({cold_cap}).")
         if sent_cold:
-            await self.state.remember_footer_lines(compliance_footer_lines(self.config))
+            await self.state.remember_footer_lines(outgoing_footer(self.config).split("\n"))
             notice = compliance_notice(self.config)
             if notice:
                 logger.warning(f"Sender: {notice}")

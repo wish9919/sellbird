@@ -7,7 +7,9 @@ import tempfile
 import pytest
 import pytest_asyncio
 
-from sellbird.collectors.profile import ProfileCollector, title_looks_like_role, _strip_code
+from sellbird.collectors.profile import (
+    ProfileCollector, describe_companies, site_summary, title_looks_like_role, _strip_code,
+)
 from sellbird.models.company import Company
 from sellbird.models.prospect import Prospect
 from sellbird.signals import SIGNAL_CATALOG, seed_signal_catalog
@@ -26,6 +28,7 @@ def collector(confirmed=None):
     c = ProfileCollector.__new__(ProfileCollector)
     c.confirmed = confirmed or set()
     c.site_names = {}
+    c.summaries = {}
     return c
 
 
@@ -289,3 +292,69 @@ async def test_profile_uses_homepage_brand_over_service_location_title(
         await c.run([{"id": cid, "name": current, "domain": domain}])
     assert (await state.get_company_by_domain(domain)).name == brand
     assert (await state.get_prospect(pid)).company == brand
+
+
+# ── What the homepage says the business does ──
+
+
+def test_site_summary_keeps_description_and_service_headings():
+    html = """<head><meta name="description" content="Mobile car detailing in Springfield &amp; surrounds">
+    </head><body><nav><h2>Menu</h2></nav><h1>Shine Works</h1><h2>Ceramic coating</h2>
+    <h3>Contact us</h3><h2>Ceramic coating</h2><h2>Interior steam clean</h2>
+    <script>document.write('<h2>Injected</h2>')</script></body>"""
+    assert site_summary(html) == ("Mobile car detailing in Springfield & surrounds. On its homepage: "
+                                  "Shine Works; Ceramic coating; Interior steam clean.")
+
+
+def test_site_summary_falls_back_to_og_description_and_is_capped():
+    html = '<meta property="og:description" content="Boat and caravan detailing.">' + \
+        "".join(f"<h2>Service number {i} with a long name</h2>" for i in range(30))
+    out = site_summary(html, limit=120)
+    assert out.startswith("Boat and caravan detailing. On its homepage: Service number 0")
+    assert len(out) <= 120
+    assert site_summary("") == "" and site_summary("<p>just text</p>") == ""
+
+
+@pytest.mark.asyncio
+async def test_profile_stores_a_description_but_never_overwrites_one(state, monkeypatch):
+    fresh = await state.add_company(Company(name="Shine One", domain="one.example"))
+    kept = await state.add_company(Company(name="Shine Two", domain="two.example",
+                                           description="Written by hand."))
+
+    async def fake_resolve(self, domain):
+        return f"https://{domain}", '<meta name="description" content="Paint protection film studio.">'
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(ProfileCollector, "_resolve_site", fake_resolve)
+    monkeypatch.setattr("sellbird.collectors.profile.asyncio.sleep", no_sleep)
+    async with ProfileCollector(state, set()) as c:
+        await c.run([{"id": fresh, "name": "Shine One", "domain": "one.example"},
+                     {"id": kept, "name": "Shine Two", "domain": "two.example"}])
+    assert (await state.get_company(fresh)).description == "Paint protection film studio."
+    assert (await state.get_company(kept)).description == "Written by hand."
+
+
+@pytest.mark.asyncio
+async def test_describe_backfills_only_empty_descriptions(state, monkeypatch):
+    empty = await state.add_company(Company(name="Shine One", domain="one.example"))
+    kept = await state.add_company(Company(name="Shine Two", domain="two.example", description="Kept."))
+    await state.add_company(Company(name="No Site", domain=""))
+    seen = []
+
+    async def fake_resolve(self, domain):
+        seen.append(domain)
+        return f"https://{domain}", '<meta name="description" content="Window tinting for cars and boats.">'
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(ProfileCollector, "_resolve_site", fake_resolve)
+    monkeypatch.setattr("sellbird.collectors.profile.asyncio.sleep", no_sleep)
+    assert await describe_companies(state) == (1, 1)
+    assert seen == ["one.example"]
+    assert (await state.get_company(empty)).description == "Window tinting for cars and boats."
+    assert (await state.get_company(kept)).description == "Kept."
+    assert await describe_companies(state, replace=True) == (2, 2)
+    assert (await state.get_company(kept)).description == "Window tinting for cars and boats."

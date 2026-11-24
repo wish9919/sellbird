@@ -372,7 +372,14 @@ def allowed_link_domains(config) -> set[str]:
         out.add(_host(address.rsplit("@", 1)[1]))
     for entry in getattr(email_cfg, "link_domains", None) or []:
         out.update(find_link_domains(str(entry)) or [_host(str(entry))])
+    # Your signature is your own text, like the postal address.
+    out.update(find_link_domains("\n".join(_signature_lines(email_cfg))))
     return {d for d in out if d}
+
+
+def _signature_lines(email_cfg) -> list[str]:
+    lines = getattr(getattr(email_cfg, "signature", None), "lines", None)
+    return [str(x) for x in lines] if isinstance(lines, list) else []
 
 
 def _is_ours(host: str, allowed: set[str]) -> bool:
@@ -480,11 +487,13 @@ def _is_our_number(number: str, ours: set[str]) -> bool:
 
 
 def own_phone_numbers(config) -> set[str]:
-    """Your numbers: channels.email.phone_numbers, and any in your postal address."""
+    """Your numbers: channels.email.phone_numbers, and any in your postal
+    address or your signature lines."""
     email_cfg = getattr(getattr(config, "channels", None), "email", None)
     compliance = getattr(config, "compliance", None)
     out = {_digits(str(n)) for n in (getattr(email_cfg, "phone_numbers", None) or [])}
     out.update(_digits(n) for n in find_phone_numbers(str(getattr(compliance, "postal_address", "") or "")))
+    out.update(_digits(n) for n in find_phone_numbers("\n".join(_signature_lines(email_cfg))))
     return {d for d in out if len(d) >= 7}
 
 

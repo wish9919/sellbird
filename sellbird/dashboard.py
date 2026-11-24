@@ -1522,12 +1522,13 @@ def _compliance_view() -> dict:
     """What the Sender adds under each cold email, so a reviewer sees the
     email as it will leave, and the warning when the address is missing."""
     try:
-        from sellbird.config import compliance_footer_lines, compliance_notice, load_config
+        from sellbird.config import compliance_notice, load_config, outgoing_footer, signature_lines
         config = load_config()
-        return {"footer": "\n".join(compliance_footer_lines(config)),
+        return {"footer": outgoing_footer(config),
+                "signature": "\n".join(signature_lines(config)),
                 "compliance_notice": compliance_notice(config)}
     except Exception:
-        return {"footer": "", "compliance_notice": ""}
+        return {"footer": "", "signature": "", "compliance_notice": ""}
 
 
 async def _sellbird_committed_ids() -> set[str]:

@@ -1647,6 +1647,7 @@ async function loadOutbox() {
   const pending = data.pending || [];
   _desk.items = pending;
   _desk.footer = data.footer || '';
+  _desk.signature = data.signature || '';
   // Keep the desk on the draft being edited even if the list shifted.
   const editingAt = _desk.editing ? pending.findIndex(p => p.id === _desk.editing) : -1;
   if (editingAt >= 0) _desk.i = editingAt;
@@ -1900,9 +1901,13 @@ function renderDesk(items, i) {
   // Not added again when the body already ends with it, as in the Sender.
   const added = cur.kind === 'sequence' && !(cur.body || '').trimEnd().endsWith(_desk.footer)
     ? _desk.footer : '';
-  const footer = added
-    ? '<div class="desk-footer" title="Added when it sends (compliance in sellbird.yaml)">' +
-        escHtml(added) + '</div>' : '';
+  // The text signature reads as part of the email; the compliance lines as a footer.
+  const sig = added && _desk.signature && added.startsWith(_desk.signature) ? _desk.signature : '';
+  const rest = sig ? added.slice(sig.length).trim() : added;
+  const footer = (sig ? '<div class="desk-signature" title="Your signature, added when it sends ' +
+      '(channels.email.signature.lines)">' + escHtml(sig) + '</div>' : '') +
+    (rest ? '<div class="desk-footer" title="Added when it sends (compliance in sellbird.yaml)">' +
+        escHtml(rest) + '</div>' : '');
   const actions = editing
     ? '<button class="btn btn-primary" onclick="deskSave(' + jsq(cur.id) + ')">Save</button>' +
       '<button class="btn btn-secondary" onclick="deskEdit(null)">Cancel</button>'

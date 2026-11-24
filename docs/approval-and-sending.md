@@ -30,7 +30,14 @@ channels:
       logo: "data/assets/logo.png"
       width: 120
       link: "https://yourdomain.example"
+      lines:                       # optional text signature, logo or not
+        - "Sam Tester"
+        - "Founder, Example Co"
+        - "+1 555 0100"
+        - "https://yourdomain.example"
 ```
+
+**A text signature.** `lines` puts your own lines (full name, role, company, phone, website; up to 8) under every cold email, after the first-name sign-off Sellbird writes and above the postal address and opt-out line. Like those, it's added when the email sends, so changing it applies to email already waiting in the Outbox, and the Outbox shows it under each draft. Numbers and web addresses in it count as yours, so the pre-send check doesn't hold an email for them. It works with or without a logo.
 
 ### Approval or autopilot
 

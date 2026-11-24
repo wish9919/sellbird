@@ -2072,6 +2072,21 @@ class StateManager:
             )
             await db.commit()
 
+    async def describe_company(self, company_id: str, description: str,
+                               replace: bool = False) -> bool:
+        """Store what a company's own site says about it. Never overwrites
+        a description already there unless ``replace``. True if it was stored."""
+        text = " ".join((description or "").split())[:600]
+        if not text:
+            return False
+        only_empty = "" if replace else " AND COALESCE(description, '') = ''"
+        async with self._connect() as db:
+            cur = await db.execute(
+                "UPDATE companies SET description = ?, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ?" + only_empty, (text, company_id))
+            await db.commit()
+            return (cur.rowcount or 0) > 0
+
     async def rename_company(self, company_id: str, name: str):
         """Set a company's name, and the copy each of its prospects carries."""
         async with self._connect() as db:

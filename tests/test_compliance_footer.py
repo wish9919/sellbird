@@ -1073,3 +1073,52 @@ def test_an_italian_sign_off_is_not_an_opt_out_line(line):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         ComplianceConfig(opt_out_line=line)
+
+
+# ── The text signature ──
+
+SIG = ["Sam Tester", "Founder, Acme Co", "+1 555 0100", "https://acme.example"]
+
+
+def test_signature_lines_are_cleaned_and_bounded():
+    from sellbird.config import SignatureConfig
+    assert SignatureConfig(lines=["", " Sam   Tester ", "Founder", ""]).lines == ["Sam Tester", "Founder"]
+    assert SignatureConfig(lines="Sam\nFounder").lines == ["Sam", "Founder"]
+    with pytest.raises(ValueError):
+        SignatureConfig(lines=["x"] * 9)
+
+
+def test_outgoing_footer_puts_the_signature_above_the_compliance_lines():
+    from sellbird.config import SignatureConfig, outgoing_footer
+    config = SimpleNamespace(
+        channels=SimpleNamespace(email=SimpleNamespace(signature=SignatureConfig(lines=SIG))),
+        compliance=ComplianceConfig(postal_address=ADDRESS, opt_out_line=LINE))
+    assert outgoing_footer(config) == "\n".join(SIG) + "\n\n" + ADDRESS + "\n" + LINE
+    config.channels.email.signature = SignatureConfig()
+    assert outgoing_footer(config) == ADDRESS + "\n" + LINE
+
+
+@pytest.mark.asyncio
+async def test_cold_email_goes_out_with_the_signature(state, monkeypatch):
+    from sellbird.config import SignatureConfig
+    pid = await seed_prospect(state, status="contacted")
+    await _approved(state, pid)
+    provider = FakeProvider()
+    sender = _sender(state, provider)
+    # Its number and website count as yours: no phone_numbers or link_domains needed.
+    monkeypatch.setattr(sender.config.channels.email, "signature", SignatureConfig(lines=SIG), raising=False)
+    await sender._drain_due()
+    assert provider.sent[0]["body"] == (
+        "A short, plain note. Question?\n\n" + "\n".join(SIG) + "\n\n" + ADDRESS + "\n" + LINE)
+
+
+def test_signature_numbers_and_links_are_yours_but_nothing_else():
+    from sellbird.config import SignatureConfig
+    from sellbird.gate import allowed_link_domains, own_phone_numbers
+    email = SimpleNamespace(signature=SignatureConfig(lines=SIG), phone_numbers=[], link_domains=[])
+    config = SimpleNamespace(channels=SimpleNamespace(email=email), compliance=ComplianceConfig(),
+                             persona=SimpleNamespace(email="sam@acme.example"))
+    assert "15550100" in own_phone_numbers(config)
+    assert "acme.example" in allowed_link_domains(config)
+    email.signature = SignatureConfig()
+    assert own_phone_numbers(config) == set()

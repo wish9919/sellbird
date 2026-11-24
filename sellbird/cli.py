@@ -416,6 +416,24 @@ def cmd_usage(args):
     asyncio.run(_usage())
 
 
+def cmd_describe(args):
+    """Store what each company's own homepage says about it, for the Writer."""
+    from sellbird.collectors.profile import describe_companies
+    from sellbird.state import StateManager
+
+    async def _run():
+        state = StateManager()
+        await state.init_db()
+        return await describe_companies(state, replace=args.replace, limit=args.limit)
+
+    read, stored = asyncio.run(_run())
+    print(f"\n  Read {read} homepage(s); stored {stored} description(s).")
+    if read - stored:
+        print(f"  {read - stored} had nothing usable (unreachable, blocked or no text).")
+    print("  The Writer uses them for emails it writes from now on; drafts already "
+          "in the Outbox keep their old text.\n")
+
+
 def cmd_companies(args):
     """Write the company register to a CSV and summarise it."""
     from collections import Counter
@@ -1210,6 +1228,14 @@ def main():
     sub.add_argument("--phone-only", action="store_true",
                      help="Only companies with a phone number (a call list)")
     sub.set_defaults(func=cmd_companies)
+
+    # sellbird describe
+    sub = subparsers.add_parser(
+        "describe", help="Read each company's homepage and store what it says it does, for the Writer")
+    sub.add_argument("--replace", action="store_true",
+                     help="Also refresh companies that already have a description")
+    sub.add_argument("--limit", type=int, default=0, help="At most this many companies (default: all)")
+    sub.set_defaults(func=cmd_describe)
 
     # sellbird gmail auth|test
     sub = subparsers.add_parser("gmail", help="Gmail provider setup")

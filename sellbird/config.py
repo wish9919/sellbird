@@ -240,11 +240,32 @@ class SignatureConfig(BaseModel):
     alt: str = ""             # shown when images are off; empty → persona.company
     link: str = ""            # optional https:// address the logo opens
     direction: str = "auto"   # "rtl" for Hebrew or Arabic email, "ltr", or "auto"
+    # Text lines under every cold email, after the sender's name: full name,
+    # role, company, phone, website. Your own words, added when the email
+    # sends (like the opt-out line), so a change applies to queued mail too.
+    # A web address here must be on your own domain (channels.email.link_domains).
+    lines: list[str] = []
 
     @field_validator("logo", "alt", "link", mode="before")
     @classmethod
     def _blank_is_empty(cls, v):
         return "" if v is None else str(v).strip()
+
+    @field_validator("lines", mode="before")
+    @classmethod
+    def _clean_lines(cls, v):
+        if v is None:
+            return []
+        if isinstance(v, str):
+            v = v.split("\n")
+        lines = [" ".join(str(x or "").split()) for x in v]
+        while lines and not lines[-1]:
+            lines.pop()
+        while lines and not lines[0]:
+            lines.pop(0)
+        if len(lines) > 8 or any(len(x) > 120 for x in lines):
+            raise ValueError("signature.lines: keep it to 8 lines of at most 120 characters.")
+        return lines
 
     @field_validator("width")
     @classmethod
@@ -639,6 +660,20 @@ def compliance_footer_lines(config) -> list[str]:
     compliance = compliance_of(config)
     return [line for line in (compliance.postal_address.strip(),
                               compliance.opt_out_line.strip()) if line]
+
+
+def signature_lines(config) -> list[str]:
+    """channels.email.signature.lines: the text signature under cold email."""
+    email = getattr(getattr(config, "channels", None), "email", None)
+    lines = getattr(getattr(email, "signature", None), "lines", None)
+    return [str(x) for x in lines] if isinstance(lines, list) else []
+
+
+def outgoing_footer(config) -> str:
+    """Everything the Sender adds under a cold email: the text signature,
+    then the postal address and opt-out line."""
+    parts = ["\n".join(signature_lines(config)), "\n".join(compliance_footer_lines(config))]
+    return "\n\n".join(p for p in parts if p)
 
 
 def compliance_notice(config) -> str:
