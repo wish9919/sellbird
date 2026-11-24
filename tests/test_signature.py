@@ -320,3 +320,38 @@ async def test_a_logo_that_breaks_mid_drain_leaves_email_waiting_not_failed(tmp_
     assert await state.get_outbox(status="failed") == []
     assert len(await state.get_outbox(status="approved")) == 1
     assert "logo file not found" in (await state.current_sends_held())["reason"]
+
+
+# ── The branded signature card ──
+
+LINES = ["Sam Tester", "Founder, Acme", "https://acme.example"]
+
+
+def test_signature_lines_become_a_card_with_the_logo(logo):
+    sig = load_signature(config(logo=str(logo), lines=LINES, color="#4E1BBD"))
+    body = ("Hi there,\n\nA short <note>.\n\nSam\n\n" + "\n".join(LINES)
+            + "\n\nNot interested? Just let me know.")
+    out = render_html(body, sig)
+    assert "&lt;note&gt;" in out and "<note>" not in out
+    assert f'src="cid:{sig.content_id}"' in out
+    assert "border-left:3px solid #4e1bbd" in out
+    assert "font-weight:700;color:#111111\">Sam Tester</div>" in out
+    assert '<a href="https://acme.example" style="color:#4e1bbd' in out and ">acme.example</a>" in out
+    # The compliance line is set small under the card, after the message.
+    assert out.index("A short") < out.index("Sam Tester") < out.index("Not interested?")
+    assert "font-size:12px" in out
+    # The signature text isn't repeated as a paragraph.
+    assert out.count("Founder, Acme") == 1
+
+
+def test_without_the_signature_in_the_body_the_plain_layout_stays(logo):
+    sig = load_signature(config(logo=str(logo), lines=LINES))
+    out = render_html("Hi there,\n\nA reply with no signature.", sig)
+    assert "border-left:3px" not in out
+    assert f'src="cid:{sig.content_id}"' in out
+
+
+def test_signature_colour_must_be_hex():
+    with pytest.raises(ValidationError):
+        SignatureConfig(color="purple")
+    assert SignatureConfig(color=" #ABCDEF ").color == "#abcdef"

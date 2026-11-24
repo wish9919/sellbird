@@ -152,3 +152,34 @@ def test_call_list_export(client):
     lines = resp.text.lstrip("\ufeff").splitlines()
     assert len(lines) == 2 and "Acme Forge" in lines[1]     # only Acme has a phone
     assert client.get("/api/export/companies.csv?sort=nonsense").status_code == 400
+
+
+def test_outbox_preview_is_the_html_as_sent(client, env, tmp_path, monkeypatch):
+    import struct, zlib
+    from sellbird.config import ComplianceConfig, SignatureConfig
+
+    def png():
+        def chunk(kind, data):
+            return (struct.pack(">I", len(data)) + kind + data
+                    + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(b"\x00" + b"\xff" * 6)) + chunk(b"IEND", b""))
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(png())
+    cfg = SimpleNamespace(
+        persona=SimpleNamespace(company="Acme"),
+        channels=SimpleNamespace(email=SimpleNamespace(signature=SignatureConfig(
+            logo=str(logo), lines=["Sam Tester", "https://acme.example"]))),
+        compliance=ComplianceConfig(opt_out_line="Not interested? Just say so."))
+    monkeypatch.setattr(sellbird_config, "load_config", lambda *a, **k: cfg)
+    with sqlite3.connect(dash.DB_PATH) as c:
+        c.execute("INSERT INTO outbox (id, prospect_id, to_email, subject, body, send_at, status, kind, step) "
+                  "VALUES ('x1', 'p1', 'nora@acme.example', 'hi', 'Hi Nora,\n\nA note.\n\nSam', "
+                  "'2026-01-01', 'pending_review', 'sequence', 1)")
+    html = client.get("/api/outbox/x1/preview").json()["html"]
+    assert "data:image/png;base64," in html and "cid:" not in html
+    assert html.index("A note.") < html.index("Sam Tester") < html.index("Not interested?")
+    assert client.get("/api/outbox").json()["branded"] is True
+    assert client.get("/api/outbox/nope/preview").status_code == 404
+    cfg.channels.email.signature = SignatureConfig()
+    assert client.get("/api/outbox/x1/preview").json() == {"html": ""}

@@ -1295,6 +1295,37 @@ async def _with_context(items: list[dict]) -> list[dict]:
     return items
 
 
+@app.get("/api/outbox/{item_id}/preview")
+async def outbox_preview(item_id: str):
+    """An Outbox email as the recipient will see it: the HTML with the logo
+    and signature card, when a logo is set. ``html`` is "" for plain-text
+    email (no logo), and the dashboard shows the text instead."""
+    import base64
+
+    from sellbird.config import load_config, outgoing_footer
+    from sellbird.integrations.signature import SignatureError, load_signature, render_html
+    state = _state()
+    item = await state.get_outbox_item(item_id)
+    if not item:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        config = load_config()
+        sig = load_signature(config)
+    except SignatureError as e:
+        return {"html": "", "problem": str(e)}
+    except Exception:
+        return {"html": ""}
+    if sig is None:
+        return {"html": ""}
+    body = item.get("body") or ""
+    footer = outgoing_footer(config)
+    if item.get("kind") == "sequence" and footer and not body.rstrip().endswith(footer):
+        body = body.rstrip() + "\n\n" + footer   # as the Sender will send it
+    out = render_html(body, sig).replace(
+        f"cid:{sig.content_id}", f"data:{sig.mime};base64," + base64.b64encode(sig.data).decode())
+    return {"html": out}
+
+
 @app.get("/api/outbox")
 async def get_outbox_api():
     """Outbox queue + kill-switch state for the Outbox tab."""
@@ -1306,6 +1337,7 @@ async def get_outbox_api():
         await state.fail_stale_sending_outbox()
         return {
             **_compliance_view(),
+            "branded": _branded_email(),
             "paused": await state.get_setting("sending_paused"),
             "pending": await _with_context(
                 await state.get_outbox(status="pending_review", limit=100)),
@@ -1516,6 +1548,16 @@ def _send_as() -> str:
         return load_config().persona.email or ""
     except Exception:
         return ""
+
+
+def _branded_email() -> bool:
+    """True when email goes out as HTML with a logo (channels.email.signature.logo)."""
+    try:
+        from sellbird.config import load_config
+        from sellbird.integrations.signature import load_signature
+        return load_signature(load_config()) is not None
+    except Exception:
+        return False
 
 
 def _compliance_view() -> dict:

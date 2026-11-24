@@ -1648,6 +1648,7 @@ async function loadOutbox() {
   _desk.items = pending;
   _desk.footer = data.footer || '';
   _desk.signature = data.signature || '';
+  _desk.branded = !!data.branded;
   // Keep the desk on the draft being edited even if the list shifted.
   const editingAt = _desk.editing ? pending.findIndex(p => p.id === _desk.editing) : -1;
   if (editingAt >= 0) _desk.i = editingAt;
@@ -1871,6 +1872,27 @@ function heldReason(item) {
   return why.charAt(0).toUpperCase() + why.slice(1);
 }
 
+// The draft as the recipient will see it (logo, signature card), drawn in a
+// sandboxed frame. Cached per draft and text, so the desk doesn't refetch it.
+const _previews = {};
+async function fillDeskPreview(item) {
+  const key = item.id + '|' + (item.body || '');
+  let html = _previews[key];
+  if (html === undefined) {
+    const data = await api('/api/outbox/' + encodeURIComponent(item.id) + '/preview');
+    html = (data && data.html) || '';
+    if (html) _previews[key] = html;
+  }
+  const frame = document.getElementById('desk-preview');
+  if (!frame) return;
+  // Room around the email, as in a mail app; the email itself is unchanged.
+  frame.srcdoc = '<style>body{padding:16px 20px !important;background:#fff}</style>' + (html || ('<pre style="font:14px/1.6 sans-serif;white-space:pre-wrap">' +
+    escHtml(item.body || '') + '</pre>'));
+  frame.onload = () => {
+    try { frame.style.height = (frame.contentDocument.documentElement.scrollHeight + 8) + 'px'; } catch (e) {}
+  };
+}
+
 function renderDesk(items, i) {
   const cur = items[i];
   const rail = items.map((it, n) => {
@@ -1896,7 +1918,10 @@ function renderDesk(items, i) {
       '<textarea id="desk-body" class="desk-edit-body" rows="14" oninput="deskKeep()">' +
         escHtml(unsaved.body) + '</textarea>'
     : '<div class="subject">' + escHtml(cur.subject || '(no subject)') + '</div>' +
-      '<div class="body">' + escHtml(cur.body) + '</div>';
+      (_desk.branded
+        ? '<iframe class="desk-preview" id="desk-preview" sandbox="allow-same-origin" title="The email as it will arrive"></iframe>'
+        : '<div class="body">' + escHtml(cur.body) + '</div>');
+  if (_desk.branded && !editing) setTimeout(() => fillDeskPreview(cur), 0);
   // Cold email leaves with the footer underneath; show it as it will go out.
   // Not added again when the body already ends with it, as in the Sender.
   const added = cur.kind === 'sequence' && !(cur.body || '').trimEnd().endsWith(_desk.footer)
@@ -1904,10 +1929,10 @@ function renderDesk(items, i) {
   // The text signature reads as part of the email; the compliance lines as a footer.
   const sig = added && _desk.signature && added.startsWith(_desk.signature) ? _desk.signature : '';
   const rest = sig ? added.slice(sig.length).trim() : added;
-  const footer = (sig ? '<div class="desk-signature" title="Your signature, added when it sends ' +
+  const footer = _desk.branded && !editing ? '' : ((sig ? '<div class="desk-signature" title="Your signature, added when it sends ' +
       '(channels.email.signature.lines)">' + escHtml(sig) + '</div>' : '') +
     (rest ? '<div class="desk-footer" title="Added when it sends (compliance in sellbird.yaml)">' +
-        escHtml(rest) + '</div>' : '');
+        escHtml(rest) + '</div>' : ''));
   const actions = editing
     ? '<button class="btn btn-primary" onclick="deskSave(' + jsq(cur.id) + ')">Save</button>' +
       '<button class="btn btn-secondary" onclick="deskEdit(null)">Cancel</button>'

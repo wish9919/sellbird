@@ -245,11 +245,22 @@ class SignatureConfig(BaseModel):
     # sends (like the opt-out line), so a change applies to queued mail too.
     # A web address here must be on your own domain (channels.email.link_domains).
     lines: list[str] = []
+    # The signature card's accent colour (#rrggbb): the bar beside it and its
+    # links. Empty: a neutral dark grey.
+    color: str = ""
 
     @field_validator("logo", "alt", "link", mode="before")
     @classmethod
     def _blank_is_empty(cls, v):
         return "" if v is None else str(v).strip()
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _hex_colour(cls, v):
+        v = "" if v is None else str(v).strip()
+        if v and not re.match(r"^#[0-9a-fA-F]{6}$", v):
+            raise ValueError(f"signature.color '{v}' must be a colour like #4e1bbd.")
+        return v.lower()
 
     @field_validator("lines", mode="before")
     @classmethod

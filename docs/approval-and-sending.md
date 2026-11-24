@@ -37,7 +37,7 @@ channels:
         - "https://yourdomain.example"
 ```
 
-**A text signature.** `lines` puts your own lines (full name, role, company, phone, website; up to 8) under every cold email, after the first-name sign-off Sellbird writes and above the postal address and opt-out line. Like those, it's added when the email sends, so changing it applies to email already waiting in the Outbox, and the Outbox shows it under each draft. Numbers and web addresses in it count as yours, so the pre-send check doesn't hold an email for them. It works with or without a logo.
+**A text signature.** `lines` puts your own lines (full name, role, company, phone, website; up to 8) under every cold email, after the first-name sign-off Sellbird writes and above the postal address and opt-out line. Like those, it's added when the email sends, so changing it applies to email already waiting in the Outbox, and the Outbox shows it under each draft. Numbers and web addresses in it count as yours, so the pre-send check doesn't hold an email for them. It works with or without a logo. With a logo too, the HTML version sets the signature as a card: the logo beside your lines, with a thin accent bar between them (`color`, a hex colour such as `#4e1bbd`, also colours the web address), and the postal address and opt-out line in small grey text underneath. The Outbox then shows each draft as it will arrive.
 
 ### Approval or autopilot
 

@@ -48,6 +48,8 @@ class Signature:
     alt: str
     link: str
     direction: str        # rtl, ltr or auto
+    lines: tuple = ()     # the text signature (channels.email.signature.lines)
+    color: str = ""       # the card's accent colour
 
 
 def _settings(config):
@@ -97,6 +99,8 @@ def load_signature(config) -> Signature | None:
         alt=(getattr(settings, "alt", "") or company or "logo").strip(),
         link=(getattr(settings, "link", "") or "").strip(),
         direction=(getattr(settings, "direction", "") or "auto").strip().lower(),
+        lines=tuple(str(x) for x in (getattr(settings, "lines", None) or []) if str(x).strip()),
+        color=(getattr(settings, "color", "") or "").strip(),
     )
 
 
@@ -110,8 +114,81 @@ def signature_problem(config) -> str:
     return ""
 
 
+FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+NEUTRAL = "#333333"
+
+
+def _split_signature(body: str, lines: tuple) -> tuple[str, str] | None:
+    """(the message, what follows the signature) when ``body`` carries the
+    text signature the Sender adds; None when it doesn't."""
+    block = "\n".join(lines)
+    text = body.replace("\r\n", "\n")
+    at = text.rfind("\n\n" + block)
+    if not block or at < 0:
+        return None
+    after = text[at + 2 + len(block):]
+    if after.strip() and not after.startswith("\n"):
+        return None
+    return text[:at], after.strip()
+
+
+def _card(sig: Signature) -> str:
+    """The signature card: the logo beside the text lines, an accent bar
+    between them. Tables and inline styles, so Outlook and Gmail agree."""
+    accent = sig.color or NEUTRAL
+    rows = []
+    for i, line in enumerate(sig.lines):
+        if i == 0:
+            style = f"font-size:15px;font-weight:700;color:#111111"
+            rows.append(f'<div style="{style}">{html.escape(line, quote=False)}</div>')
+            continue
+        url = _URL.fullmatch(line.strip())
+        if url:
+            shown = re.sub(r"^https?://", "", line.strip()).rstrip("/")
+            content = (f'<a href="{html.escape(line.strip())}" style="color:{accent};'
+                       f'text-decoration:none;font-weight:600">{html.escape(shown, quote=False)}</a>')
+        else:
+            content = _paragraph(line)
+        rows.append(f'<div style="font-size:13px;color:#555555">{content}</div>')
+    img = (f'<img src="cid:{sig.content_id}" width="{sig.width}" height="{sig.height}" '
+           f'alt="{html.escape(sig.alt)}" style="display:block;border:0;width:{sig.width}px;height:auto">')
+    if sig.link:
+        img = f'<a href="{html.escape(sig.link)}">{img}</a>'
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+        'style="margin-top:20px;border-collapse:collapse"><tr>'
+        f'<td style="vertical-align:middle;padding:4px 16px 4px 0">{img}</td>'
+        f'<td style="vertical-align:middle;border-left:3px solid {accent};padding:2px 0 2px 14px;'
+        f'font-family:{FONT};line-height:1.5">' + "".join(rows) + '</td>'
+        '</tr></table>'
+    )
+
+
+def _branded(body: str, sig: Signature, direction: str) -> str | None:
+    split = _split_signature(body, sig.lines)
+    if split is None:
+        return None
+    message, after = split
+    paragraphs = [p for p in re.split(r"\n[ \t]*\n", message.strip()) if p.strip()]
+    text = "\n".join(f'<p style="margin:0 0 14px 0">{_paragraph(p)}</p>' for p in paragraphs)
+    footer = ("" if not after else
+              '<p style="margin:20px 0 0 0;padding-top:12px;border-top:1px solid #eeeeee;'
+              f'font-size:12px;line-height:1.5;color:#888888">{_paragraph(after)}</p>')
+    return (
+        '<!DOCTYPE html>\n<html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+        '<body style="margin:0;padding:0">\n'
+        f'<div {direction}>\n'
+        f'<div style="max-width:560px;font-family:{FONT};font-size:15px;line-height:1.6;color:#1a1a1a">\n'
+        f"{text}\n{_card(sig)}\n{footer}\n"
+        "</div>\n</div>\n</body></html>\n"
+    )
+
+
 def render_html(body: str, sig: Signature) -> str:
-    """The email as HTML: Sellbird's text, then the logo."""
+    """The email as HTML: Sellbird's text, then the logo. With signature
+    lines, the logo and lines form a signature card, and the opt-out and
+    address lines under it are set small."""
     paragraphs = [p for p in re.split(r"\n[ \t]*\n", body.replace("\r\n", "\n").strip()) if p.strip()]
     text = "\n".join(
         f'<p style="margin:0 0 1em 0">{_paragraph(p)}</p>' for p in paragraphs
@@ -130,6 +207,10 @@ def render_html(body: str, sig: Signature) -> str:
         # Outlook's desktop renderer ignores dir="auto" and reads the style.
         align = "right" if sig.direction == "rtl" else "left"
         direction = f'dir="{sig.direction}" style="direction:{sig.direction};text-align:{align}"'
+    if sig.lines:
+        branded = _branded(body, sig, direction)
+        if branded:
+            return branded
     return (
         '<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>\n'
         f'<div {direction}>\n'
