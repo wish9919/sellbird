@@ -2243,6 +2243,46 @@ class StateManager:
             await db.commit()
             return cursor.rowcount
 
+    REWRITE_NOTE = "rewrite: discarded so the Writer drafts it again"
+
+    async def rewrite_drafts(self, prospect_ids: list[str] | None = None) -> tuple[int, int]:
+        """Discard the unapproved cold-email drafts of ``prospect_ids`` (or of
+        everyone, when None) and put those prospects back in line for the
+        Writer. Only prospects with nothing approved, sending or sent: an
+        approved or sent sequence is never pulled apart. Returns
+        (prospects requeued, drafts discarded)."""
+        now = _utcnow().isoformat()
+        only = ""
+        params: list = []
+        if prospect_ids is not None:
+            if not prospect_ids:
+                return 0, 0
+            only = f" AND p.id IN ({','.join('?' for _ in prospect_ids)})"
+            params = list(prospect_ids)
+        async with self._connect() as db:
+            async with db.execute(
+                "SELECT p.id FROM prospects p WHERE p.status = 'queued'" + only +
+                " AND EXISTS (SELECT 1 FROM outbox o WHERE o.prospect_id = p.id "
+                "             AND o.kind = 'sequence' AND o.status = 'pending_review')"
+                " AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.prospect_id = p.id "
+                "             AND o.status IN ('approved', 'sending', 'sent'))",
+                params,
+            ) as cursor:
+                ids = [r[0] for r in await cursor.fetchall()]
+            if not ids:
+                return 0, 0
+            marks = ",".join("?" for _ in ids)
+            cur = await db.execute(
+                f"UPDATE outbox SET status = 'rejected', error = ?, updated_at = ? "
+                f"WHERE kind = 'sequence' AND status = 'pending_review' AND prospect_id IN ({marks})",
+                (self.REWRITE_NOTE, now, *ids))
+            drafts = cur.rowcount or 0
+            await db.execute(
+                f"UPDATE prospects SET status = 'new', updated_at = ? WHERE id IN ({marks})",
+                (now, *ids))
+            await db.commit()
+            return len(ids), drafts
+
     async def retry_no_tip(self) -> int:
         """Put every prospect writer.require_tip skipped ('no_tip') back in
         line. Returns how many."""

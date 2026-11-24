@@ -564,6 +564,20 @@ def cmd_outbox(args):
             n = await state.approve_outbox(args.approve)
             print(f"\n  {'Approved.' if n else 'No pending item with that id.'}\n")
             return
+        if getattr(args, "rewrite_all", False) or getattr(args, "rewrite", ""):
+            ids = None
+            if args.rewrite:
+                item = await state.get_outbox_item(args.rewrite)
+                ids = [item["prospect_id"]] if item and item.get("prospect_id") else []
+            people, drafts = await state.rewrite_drafts(ids)
+            if people:
+                print(f"\n  Discarded {drafts} draft(s); {people} contact(s) are back in line. "
+                      "The Writer drafts them again on a coming cycle, using what\n"
+                      "  Sellbird knows now. The new drafts wait here for your approval.\n")
+            else:
+                print("\n  Nothing to rewrite: only drafts nobody has approved yet, for contacts "
+                      "with nothing approved or sent, can be rewritten.\n")
+            return
         if args.reject:
             n = await state.reject_outbox_item(args.reject)
             print(f"\n  {'Rejected.' if n else 'Nothing waiting to send with that id (already sending or sent?).'}\n")
@@ -1254,6 +1268,10 @@ def main():
     sub.add_argument("--approve", metavar="ID", default="", help="Approve one item")
     sub.add_argument("--approve-all", action="store_true", help="Approve all pending")
     sub.add_argument("--reject", metavar="ID", default="", help="Reject one item")
+    sub.add_argument("--rewrite", metavar="ID", default="",
+                     help="Discard this draft (and that contact's other unapproved drafts) and write it again")
+    sub.add_argument("--rewrite-all", action="store_true",
+                     help="Discard every unapproved cold-email draft and write them again")
     sub.set_defaults(func=cmd_outbox)
 
     # sellbird sending pause|resume|status
