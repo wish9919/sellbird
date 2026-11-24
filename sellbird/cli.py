@@ -702,6 +702,8 @@ def cmd_discover(args):
         # stop reading the block, and this is the line worth noticing.
         if r.get("excluded"):
             print(f"    {r['excluded']} skipped — on your do-not-contact list")
+        if r.get("off_category"):
+            print(f"    {r['off_category']} skipped — category in icp.exclude_categories")
         print(f"    {r.get('observations', 0)} observations recorded")
         print(f"    actual cost: ${r.get('actual_cost', 0):.4f}")
         if r.get("stopped"):

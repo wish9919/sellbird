@@ -1562,6 +1562,47 @@ async def test_an_empty_list_changes_discovery_not_at_all(state, config, registe
     assert await state.company_exists("rival.example")
 
 
+# ── Categories that are never a fit ──
+
+
+@pytest.mark.parametrize("category,expect", [
+    ("Signwriters", "sign"),
+    ("Vinyl sign shop", "sign"),
+    ("Print shop", "print shop"),
+    ("Graphic designer", ""),        # "sign" inside a word is not a match
+    ("Window tinting service", ""),
+    ("", ""),
+])
+def test_excluded_category_matches_whole_words(category, expect):
+    assert D.excluded_category(category, ["sign", "print shop"]) == expect
+
+
+@pytest.mark.asyncio
+async def test_an_excluded_category_never_becomes_a_row(state, config, register):
+    config._source_path = None
+    config.compliance.do_not_contact = []
+    config.icp.exclude_categories = ["sign", "removalist"]
+    register(FakeProvider([[
+        biz(domain="signs.example", category="Signwriters"),
+        biz(domain="moving.example", category="Removalist"),
+        biz(domain="tint.example", category="Window tinting service"),
+        biz(domain="nocat.example"),
+    ]]))
+    report = await D.run_discovery(state, config, "fake",
+                                   [D.DiscoveryQuery(term="window tinting")])
+    assert report.off_category == 2 and report.as_dict()["off_category"] == 2
+    assert report.new_companies == 2
+    assert not await state.company_exists("signs.example")
+    assert await state.company_exists("tint.example")
+
+
+def test_exclude_categories_are_cleaned():
+    from sellbird.config import ICPConfig
+    icp = ICPConfig(industries=["x"], company_size="", titles=[], geography=[],
+                    exclude_categories=[" Sign ", "sign", "", "Print Shop"])
+    assert icp.exclude_categories == ["sign", "print shop"]
+
+
 @pytest.mark.parametrize("domain", ["jobs.example.com", "careers.example.org", "example.test"])
 def test_new_junk_filters_keep_employer_sites(domain):
     assert not D.is_junk(domain)

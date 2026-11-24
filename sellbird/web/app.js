@@ -1051,6 +1051,7 @@ function renderDiscoverResult(report, running) {
       stat('Already known', report.known_companies || 0) +
       stat('Observations', report.observations || 0) +
       stat('Filtered as junk', report.junk || 0) +
+      (report.off_category ? stat('Off-category', report.off_category) : '') +
       (report.profiled_companies ? stat('Websites read', report.profiled_companies) : '') +
       stat('Actual cost', report.actual_cost ? '$' + report.actual_cost.toFixed(4) : 'free') +
     '</div>' +

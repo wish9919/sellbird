@@ -261,6 +261,20 @@ def business_name(title: str, domain: str) -> str:
     return name_from_domain(domain) if stem else title
 
 
+def excluded_category(category: str, excluded: list[str]) -> str:
+    """The icp.exclude_categories entry ``category`` matches, or "".
+
+    Matched on word boundaries, so "sign" catches "Signwriters" and "Vinyl
+    sign shop" (a word that starts with it) but not "Design studio"."""
+    text = (category or "").lower()
+    if not text:
+        return ""
+    for entry in excluded:
+        if re.search(r"(?<![a-z0-9])" + re.escape(entry), text):
+            return entry
+    return ""
+
+
 def is_junk(domain: str, name: str = "") -> bool:
     """True when this row would pollute the database rather than fill it."""
     if domain:
@@ -1525,6 +1539,9 @@ class DiscoveryReport:
     # forbidden. Folding them together would hide a do-not-contact list that
     # has grown too broad inside a number nobody questions.
     excluded: int = 0
+    # Skipped for a category in icp.exclude_categories (a sign shop found
+    # by a "window tinting" search).
+    off_category: int = 0
     new_companies: int = 0
     known_companies: int = 0
     observations: int = 0
@@ -1541,6 +1558,7 @@ class DiscoveryReport:
             "actual_cost": round(self.actual_cost, 4),
             "found": self.found, "junk": self.junk,
             "excluded": self.excluded,
+            "off_category": self.off_category,
             "new_companies": self.new_companies,
             "known_companies": self.known_companies,
             "observations": self.observations,
@@ -1762,6 +1780,7 @@ async def run_discovery(
     # re-reading it a few hundred times would turn a config lookup into I/O
     # inside the hot loop.
     do_not_contact = live_do_not_contact(config)
+    off_categories = list(getattr(getattr(config, "icp", None), "exclude_categories", None) or [])
 
     # Each business's base facts are written once per run; its ranks once per
     # (business, keyword), and again only if a repeat search ranks it better.
@@ -1824,6 +1843,9 @@ async def run_discovery(
                     # notices it by eye.
                     if do_not_contact_domain_match(biz.domain, do_not_contact):
                         report.excluded += 1
+                        continue
+                    if off_categories and excluded_category(biz.category, off_categories):
+                        report.off_category += 1
                         continue
                     ident = biz.identity()
                     if not ident:

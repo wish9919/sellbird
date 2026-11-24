@@ -84,6 +84,21 @@ class ICPConfig(BaseModel):
     # Each variant runs in every city alongside the industry itself, so the
     # estimate grows with it. Empty → each industry is its own one search.
     keyword_variants: dict[str, list[str]] = {}
+    # Map/listing categories that are never a fit, e.g. ["sign", "print shop",
+    # "removalist"]. A loose search ("window tinting") also returns
+    # neighbours (home tinters, sign shops); a business whose provider
+    # category contains one of these words or phrases is skipped at discovery,
+    # before it costs anything to enrich. Empty: nothing is skipped.
+    exclude_categories: list[str] = []
+
+    @field_validator("exclude_categories", mode="before")
+    @classmethod
+    def _clean_categories(cls, v):
+        if v is None:
+            return []
+        if isinstance(v, str):
+            v = [v]
+        return list(dict.fromkeys(str(x).strip().lower() for x in v if str(x or "").strip()))
 
 
 class WarmupConfig(BaseModel):
