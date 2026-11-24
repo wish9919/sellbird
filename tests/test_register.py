@@ -164,3 +164,128 @@ async def test_register_carries_company_and_contact_phones():
     assert row["phone"] == "+1 555 0100"
     assert "nora@acme.example [verified], 555 0123" in row["contacts"]
     assert "phone" in to_csv([row]).splitlines()[0].split(",")
+
+
+# ── Signal columns, call-list sort and phone filter ──
+
+def _run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
+def _register_db(tmp_path, confirm):
+    import asyncio
+    import sqlite3
+
+    from sellbird.signals import seed_signal_catalog
+    from sellbird.state import StateManager
+
+    db = tmp_path / "sellbird.db"
+
+    async def init():
+        state = StateManager(db_path=str(db))
+        await state.init_db()
+        await seed_signal_catalog(state)
+    asyncio.run(init())
+    with sqlite3.connect(db) as c:
+        c.execute(f"UPDATE signal_codes SET status = 'confirmed' WHERE code IN ({','.join('?' for _ in confirm)})",
+                  confirm)
+        c.executemany(
+            "INSERT INTO companies (id, name, domain, website, industry, location, phone) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [("c1", "Shine One", "one.example", "https://one.example", "car detailing", "Springfield", "+1 555 0101"),
+             ("c2", "Shine Two", "", "", "car detailing", "Shelbyville", "+1 555 0102"),
+             ("c3", "Shine Three", "three.example", "https://three.example", "car detailing", "Springfield", ""),
+             ("c4", "Shine Four", "four.example", "https://four.example", "car detailing", "Ogdenville", "+1 555 0104")])
+        obs = [
+            # c1: booking found, many reviews, two map ranks (best wins), an older rating replaced.
+            ("c1", "NO_ONLINE_BOOKING", 0, "", "2026-01-01", "r1"),
+            ("c1", "REVIEW_COUNT", 120, "", "2026-01-01", "r1"),
+            ("c1", "REVIEW_RATING", 4.1, "", "2026-01-01", "r1"),
+            ("c1", "REVIEW_RATING", 4.8, "", "2026-02-01", "r2"),
+            ("c1", "MAPS_RANK", 7, "car detailing Springfield", "2026-01-01", "r1"),
+            ("c1", "MAPS_RANK", 3, "mobile detailing Springfield", "2026-01-01", "r1"),
+            ("c1", "TECH_STACK", None, "WordPress", "2026-01-01", "r1"),
+            ("c1", "TECH_STACK", None, "Google Analytics", "2026-01-01", "r1"),
+            ("c1", "RUNNING_GOOGLE_ADS", 1, "", "2026-01-01", "r1"),
+            ("c1", "UNCLAIMED_LISTING", 0, "", "2026-01-01", "r1"),
+            ("c1", "NO_SCHEMA_MARKUP", 1, "", "2026-01-01", "r1"),
+            # c2: no website, few reviews.
+            ("c2", "NO_WEBSITE", 1, "", "2026-01-01", "r1"),
+            ("c2", "REVIEW_COUNT", 9, "", "2026-01-01", "r1"),
+            # c4: no booking found, more reviews than c2.
+            ("c4", "NO_ONLINE_BOOKING", 1, "", "2026-01-01", "r1"),
+            ("c4", "REVIEW_COUNT", 40, "", "2026-01-01", "r1"),
+        ]
+        c.executemany(
+            "INSERT INTO observations (id, company_id, prospect_id, signal_code, value_num, value_text, "
+            "observed_at, run_id) VALUES (?, ?, '', ?, ?, ?, ?, ?)",
+            [(f"o{i}", *o) for i, o in enumerate(obs)])
+        c.executemany(
+            "INSERT INTO prospects (id, company_id, first_name, last_name, title, email, email_status, "
+            "status, score) VALUES (?, 'c1', ?, 'Tester', ?, ?, ?, ?, ?)",
+            [("p1", "Sam", "Manager", "sam@one.example", "guess", "new", 60),
+             ("p2", "Alex", "Owner", "alex@one.example", "verified", "new", 90),
+             ("p3", "Kim", "Owner", "kim@one.example", "verified", "opted_out", 99)])
+    return db
+
+
+_ALL = ["MAPS_RANK", "REVIEW_RATING", "REVIEW_COUNT", "NO_WEBSITE", "NO_ONLINE_BOOKING",
+        "UNCLAIMED_LISTING", "TECH_STACK", "RUNNING_GOOGLE_ADS", "NO_SCHEMA_MARKUP"]
+_CFG = SimpleNamespace(icp=SimpleNamespace(industries=["car detailing"], titles=["Owner"], hiring_signals=[]),
+                       compliance=SimpleNamespace(do_not_contact=[]))
+
+
+def test_confirmed_signals_become_columns(tmp_path):
+    from sellbird.register import sqlite_query
+    db = _register_db(tmp_path, _ALL)
+    rows = {r["id"]: r for r in _run(build_register(sqlite_query(db), _CFG))}
+    one = rows["c1"]
+    assert (one["best_map_rank"], one["map_rank_phrase"]) == (3, "mobile detailing Springfield")
+    assert (one["rating"], one["reviews"]) == (4.8, 120)
+    assert one["online_booking"] == "found"
+    assert one["site_platform"] == "WordPress; Google Analytics"
+    assert one["runs_ads"] == "Google" and one["unclaimed_listing"] == "no"
+    assert one["no_schema_markup"] == "yes"          # generic: no code needed for it
+    assert (one["top_contact"], one["top_contact_title"], one["top_contact_email"], one["email_status"]) == \
+        ("Alex Tester", "Owner", "alex@one.example", "verified")   # opted-out contact skipped
+    assert rows["c2"]["online_booking"] == "no website"
+    assert rows["c3"]["online_booking"] == "not checked"
+    assert rows["c4"]["online_booking"] == "none found"
+
+    header = to_csv(list(rows.values())).splitlines()[0].split(",")
+    for col in ("best_map_rank", "map_rank_phrase", "rating", "reviews", "online_booking",
+                "unclaimed_listing", "site_platform", "runs_ads", "no_schema_markup",
+                "top_contact", "top_contact_email", "contacts", "phone"):
+        assert col in header
+    assert header.count("online_booking") == 1 and header.count("runs_ads") == 1
+
+
+def test_unconfirmed_signals_add_no_columns(tmp_path):
+    from sellbird.register import COLUMNS, sqlite_query
+    db = _register_db(tmp_path, ["REVIEW_COUNT"])
+    rows = _run(build_register(sqlite_query(db), _CFG))
+    assert to_csv(rows).splitlines()[0].split(",") == COLUMNS + ["reviews"]
+
+
+def test_call_list_sort_and_phone_only(tmp_path):
+    from sellbird.register import sqlite_query
+    db = _register_db(tmp_path, _ALL)
+    rows = _run(build_register(sqlite_query(db), _CFG, sort="booking", phone_only=True))
+    # No booking / no website first (more reviews first), then the rest; c3 has no phone.
+    assert [r["id"] for r in rows] == ["c4", "c2", "c1"]
+    with pytest.raises(ValueError):
+        _run(build_register(sqlite_query(db), _CFG, sort="nonsense"))
+
+
+def test_cli_call_list(tmp_path, monkeypatch, capsys):
+    import sellbird.config as sellbird_config
+    import sellbird.state as sellbird_state
+    from sellbird.cli import cmd_companies
+    db = _register_db(tmp_path, _ALL)
+    monkeypatch.setattr(sellbird_state, "DB_PATH", db)
+    monkeypatch.setattr(sellbird_config, "load_config", lambda *a, **k: _CFG)
+    out = tmp_path / "calls.csv"
+    cmd_companies(SimpleNamespace(out=str(out), sort="booking", phone_only=True))
+    lines = out.read_text(encoding="utf-8-sig").splitlines()
+    assert len(lines) == 4 and lines[1].startswith("Shine Four,")
+    assert "3 companies with a phone number" in capsys.readouterr().out

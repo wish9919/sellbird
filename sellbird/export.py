@@ -21,6 +21,8 @@ CSV_COLUMNS = [
     "email", "first_name", "last_name", "company_name", "title",
     "website", "linkedin_url", "phone", "company_phone", "industry", "personalization",
     "email_status", "score", "seniority", "source", "status", "created_at",
+    # Company-level facts, appended so existing sequencer mappings still line up.
+    "location", "rating", "reviews", "online_booking",
 ]
 
 DEFAULT_EMAIL_STATUSES = ["verified", "risky"]
@@ -82,17 +84,7 @@ async def collect_prospects(
 
     # The business's own number (discovery fills it from map listings), for
     # calling when Sellbird found no direct line for the person.
-    company_ids = sorted({r["company_id"] for r in rows if r.get("company_id")})
-    company_phones: dict[str, str] = {}
-    if company_ids:
-        async with storage.connect(state.db_path) as db:
-            for start in range(0, len(company_ids), 500):
-                chunk = company_ids[start:start + 500]
-                async with db.execute(
-                    f"SELECT id, phone FROM companies WHERE id IN ({','.join('?' for _ in chunk)})",
-                    chunk,
-                ) as cursor:
-                    company_phones.update({cid: phone or "" for cid, phone in await cursor.fetchall()})
+    companies = await _company_facts(state.db_path, rows)
 
     out = []
     for r in rows:
@@ -105,7 +97,7 @@ async def collect_prospects(
             "website": r.get("source_url", ""),
             "linkedin_url": r.get("linkedin_url", ""),
             "phone": r.get("phone") or "",
-            "company_phone": company_phones.get(r.get("company_id") or "", ""),
+            "company_phone": companies.get(r.get("company_id") or "", {}).get("phone", ""),
             "industry": r.get("industry", ""),
             "personalization": r.get("personalization_notes", ""),
             "email_status": r.get("email_status", ""),
@@ -114,7 +106,45 @@ async def collect_prospects(
             "source": r.get("source", ""),
             "status": r.get("status", ""),
             "created_at": r.get("created_at", ""),
+            **{k: companies.get(r.get("company_id") or "", {}).get(k, "")
+               for k in ("location", "rating", "reviews", "online_booking")},
         })
+    return out
+
+
+COMPANY_SIGNALS = ("REVIEW_RATING", "REVIEW_COUNT", "NO_WEBSITE", "NO_ONLINE_BOOKING")
+
+
+async def _company_facts(db_path: str, rows: list[dict]) -> dict[str, dict]:
+    """Phone, location, rating, reviews and online booking per company,
+    read the way the company register reads them."""
+    from sellbird.register import company_facts, latest_signals, sqlite_query
+
+    ids = sorted({r["company_id"] for r in rows if r.get("company_id")})
+    query_db = sqlite_query(db_path)
+    out: dict[str, dict] = {}
+    for start in range(0, len(ids), 400):
+        chunk = ids[start:start + 400]
+        marks = ",".join("?" for _ in chunk)
+        companies = await query_db(
+            f"SELECT id, phone, location, website, domain FROM companies WHERE id IN ({marks})",
+            tuple(chunk))
+        obs: dict[str, list] = {}
+        for o in await query_db(
+                "SELECT company_id, signal_code, value_text, value_num, observed_at, run_id "
+                f"FROM observations WHERE prospect_id = '' AND company_id IN ({marks}) "
+                f"AND signal_code IN ({','.join('?' for _ in COMPANY_SIGNALS)})",
+                (*chunk, *COMPANY_SIGNALS)):
+            obs.setdefault(o["company_id"], []).append(o)
+        for c in companies:
+            facts = company_facts(c, latest_signals(obs.get(c["id"], [])))
+            out[c["id"]] = {
+                "phone": c.get("phone") or "",
+                "location": c.get("location") or "",
+                "rating": facts["rating"],
+                "reviews": facts["reviews"],
+                "online_booking": facts["online_booking"],
+            }
     return out
 
 

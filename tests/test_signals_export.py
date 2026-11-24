@@ -176,3 +176,26 @@ async def test_export_carries_person_and_company_phone(state):
     assert rows["Ada"]["company_phone"] == "+1 555 0100"
     assert rows["Bob"]["phone"] == "" and rows["Bob"]["company_phone"] == ""
     assert {"phone", "company_phone"} <= set(CSV_COLUMNS)
+
+
+@pytest.mark.asyncio
+async def test_export_appends_company_facts(state):
+    from sellbird import storage
+    from sellbird.signals import seed_signal_catalog
+    await seed_signal_catalog(state)
+    async with storage.connect(state.db_path) as db:
+        await db.execute("INSERT INTO companies (id, name, domain, website, location) "
+                         "VALUES ('co1', 'Acme', 'acme.com', 'https://acme.com', 'Springfield')")
+        await db.execute("INSERT INTO observations (id, company_id, prospect_id, signal_code, value_num) "
+                         "VALUES ('o1', 'co1', '', 'REVIEW_RATING', 4.5), ('o2', 'co1', '', 'REVIEW_COUNT', 31), "
+                         "('o3', 'co1', '', 'NO_ONLINE_BOOKING', 1)")
+        await db.commit()
+    await state.add_prospect(Prospect(
+        first_name="Ada", last_name="Test", email="ada@acme.com", email_status="verified",
+        score=80, status="new", company="Acme", company_id="co1"))
+    row = (await collect_prospects(state))[0]
+    assert (row["location"], row["rating"], row["reviews"], row["online_booking"]) == \
+        ("Springfield", 4.5, 31, "none found")
+    # Appended: the sequencer columns keep their places.
+    assert CSV_COLUMNS[:5] == ["email", "first_name", "last_name", "company_name", "title"]
+    assert CSV_COLUMNS[-4:] == ["location", "rating", "reviews", "online_booking"]

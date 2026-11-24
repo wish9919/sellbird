@@ -758,19 +758,23 @@ async def get_companies():
 
 
 @app.get("/api/export/companies.csv")
-async def export_companies():
-    """The company register: every company, why it fits, why it wasn't contacted."""
+async def export_companies(sort: str = "fit", phone_only: bool = False):
+    """The company register: every company, why it fits, why it wasn't contacted.
+    ``sort=booking&phone_only=true`` makes it a call list."""
     from sellbird.config import load_config
-    from sellbird.register import build_register, to_csv
+    from sellbird.register import SORTS, build_register, to_csv
+    if sort not in SORTS:
+        return PlainTextResponse(f"sort must be one of {', '.join(SORTS)}", status_code=400)
     try:
-        text = to_csv(await build_register(query_db, load_config()))
+        text = to_csv(await build_register(query_db, load_config(), sort=sort, phone_only=phone_only))
     except Exception as e:
         logger.warning("Company register export failed: %s", e)
         return PlainTextResponse(f"Company register export failed: {e}", status_code=500)
     return PlainTextResponse(
         "﻿" + text,
         media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="company-register.csv"'},
+        headers={"Content-Disposition": 'attachment; filename="%s"' % (
+            "call-list.csv" if phone_only else "company-register.csv")},
     )
 
 

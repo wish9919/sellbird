@@ -428,13 +428,16 @@ def cmd_companies(args):
     if not DB_PATH.exists():
         print("\n  No database yet: run 'sellbird discover' or 'sellbird run' first.\n")
         return
-    rows = asyncio.run(build_register(sqlite_query(DB_PATH), load_config()))
+    rows = asyncio.run(build_register(
+        sqlite_query(DB_PATH), load_config(),
+        sort=getattr(args, "sort", "fit") or "fit", phone_only=bool(getattr(args, "phone_only", False))))
     out = Path(args.out) if args.out else (
         PROJECT_ROOT / "data" / "exports" / f"company-register-{date.today():%Y-%m-%d}.csv")
     out.parent.mkdir(parents=True, exist_ok=True)
     # utf-8-sig so spreadsheet apps open non-ASCII company names correctly.
     out.write_text(to_csv(rows), encoding="utf-8-sig")
-    print(f"\n  Company register: {len(rows)} companies → {out}")
+    which = " with a phone number" if getattr(args, "phone_only", False) else ""
+    print(f"\n  Company register: {len(rows)} companies{which} → {out}")
     for status, n in Counter(r["status"] for r in rows).most_common():
         print(f"    {status:<18} {n}")
     print()
@@ -1199,6 +1202,11 @@ def main():
         "companies", help="Export the company register: every company, why it fits, and why it wasn't contacted"
     )
     sub.add_argument("--out", default="", help="Output file (default: data/exports/company-register-<date>.csv)")
+    sub.add_argument("--sort", choices=["fit", "booking"], default="fit",
+                     help="fit: best fit first (default). booking: a call list, no online booking "
+                          "or no website first, then most reviews, then best map rank")
+    sub.add_argument("--phone-only", action="store_true",
+                     help="Only companies with a phone number (a call list)")
     sub.set_defaults(func=cmd_companies)
 
     # sellbird gmail auth|test

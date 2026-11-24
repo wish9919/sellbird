@@ -17,9 +17,29 @@ from sellbird.gate import do_not_contact_match
 
 COLUMNS = [
     "company", "website", "phone", "sector", "area", "fit", "why_selected",
-    "status", "why_not_contacted", "contacts", "contact_form", "hiring",
+    "status", "why_not_contacted",
+    "top_contact", "top_contact_title", "top_contact_email", "email_status",
+    "contacts", "contact_form", "hiring",
     "found_via", "first_found",
 ]
+# Signals with a column of their own (or a register column already): the
+# rest of the confirmed signals each get a generic column named after the code.
+NAMED_SIGNALS = {
+    "MAPS_RANK": ("best_map_rank", "map_rank_phrase"),
+    "REVIEW_RATING": ("rating",),
+    "REVIEW_COUNT": ("reviews",),
+    "NO_WEBSITE": ("online_booking",),
+    "NO_ONLINE_BOOKING": ("online_booking",),
+    "UNCLAIMED_LISTING": ("unclaimed_listing",),
+    "TECH_STACK": ("site_platform",),
+    "RUNNING_GOOGLE_ADS": ("runs_ads",),
+    "RUNNING_META_ADS": ("runs_ads",),
+    "HIRING_ROLE": (),          # the hiring column
+    "CONTACT_FORM_URL": (),     # the contact_form column
+}
+# Sorts for the register: best fit first, or a call list's order.
+SORTS = ("fit", "booking")
+NO_BOOKING = {"no website", "none found"}
 LIVE = {"new", "queued"}
 DONE = {"contacted", "replied", "meeting", "closed"}
 
@@ -36,6 +56,118 @@ def _contacts(prospects: list[dict]) -> str:
         phone = f", {p['phone']}" if p.get("phone") else ""
         out.append(f"{label}: {email} [{status}]{phone}{flag}")
     return "; ".join(out)
+
+
+def latest_signals(observations: list[dict]) -> dict[str, list[dict]]:
+    """Each signal's latest sighting, oldest first in, so the latest wins.
+
+    A signal can be seen several times at once (one HIRING_ROLE or TECH_STACK
+    row per value), so a sighting is every row from the same run (or the same
+    moment). Rank signals keep the latest row per search phrase instead: each
+    phrase is a separate fact.
+    """
+    out: dict[str, list[dict]] = {}
+    seen_at: dict[str, str] = {}
+    for o in sorted(observations, key=lambda o: str(o.get("observed_at") or "")):
+        code = o.get("signal_code") or ""
+        if code.endswith("_RANK"):
+            phrase = o.get("value_text") or ""
+            rows = [r for r in out.get(code, []) if (r.get("value_text") or "") != phrase]
+            out[code] = rows + [o]
+            continue
+        when = str(o.get("run_id") or o.get("observed_at") or "")
+        if seen_at.get(code) != when:
+            out[code], seen_at[code] = [], when
+        out[code].append(o)
+    return out
+
+
+def _num(value):
+    if value is None:
+        return ""
+    return int(value) if float(value).is_integer() else round(float(value), 2)
+
+
+def _flag(rows: list[dict] | None) -> bool | None:
+    """True/False from a bool signal's latest sighting, None if never seen."""
+    if not rows:
+        return None
+    return any((r.get("value_num") or 0) > 0 for r in rows)
+
+
+def signal_value(code: str, value_type: str, rows: list[dict]) -> str | int | float:
+    """A plain cell for one signal's latest sighting."""
+    if not rows:
+        return ""
+    if value_type == "bool":
+        return "yes" if _flag(rows) else "no"
+    if value_type == "num":
+        values = [r.get("value_num") for r in rows if r.get("value_num") is not None]
+        if not values:
+            return ""
+        return _num(min(values) if code.endswith("_RANK") else values[-1])
+    texts = [r.get("value_text") or "" for r in rows]
+    return "; ".join(dict.fromkeys(t for t in texts if t))[:300]
+
+
+def online_booking(company: dict, latest: dict[str, list[dict]]) -> str:
+    """"no website" / "none found" / "found" / "not checked"."""
+    if _flag(latest.get("NO_WEBSITE")) or not (company.get("website") or company.get("domain")):
+        return "no website"
+    booking = _flag(latest.get("NO_ONLINE_BOOKING"))
+    if booking is None:
+        return "not checked"
+    return "none found" if booking else "found"
+
+
+def company_facts(company: dict, latest: dict[str, list[dict]]) -> dict:
+    """The named company-level facts, whether or not their signals are
+    confirmed (the caller decides which become columns)."""
+    ranks = [r for r in latest.get("MAPS_RANK", []) if r.get("value_num") is not None]
+    best = min(ranks, key=lambda r: r["value_num"], default=None)
+    google, meta = _flag(latest.get("RUNNING_GOOGLE_ADS")), _flag(latest.get("RUNNING_META_ADS"))
+    ads = ", ".join(n for n, on in (("Google", google), ("Meta", meta)) if on)
+    unclaimed = _flag(latest.get("UNCLAIMED_LISTING"))
+    return {
+        "best_map_rank": _num(best["value_num"]) if best else "",
+        "map_rank_phrase": (best.get("value_text") or "") if best else "",
+        "rating": signal_value("REVIEW_RATING", "num", latest.get("REVIEW_RATING", [])),
+        "reviews": signal_value("REVIEW_COUNT", "num", latest.get("REVIEW_COUNT", [])),
+        "online_booking": online_booking(company, latest),
+        "unclaimed_listing": "" if unclaimed is None else ("yes" if unclaimed else "no"),
+        "site_platform": signal_value("TECH_STACK", "text", latest.get("TECH_STACK", [])),
+        "runs_ads": ads or ("no" if google is False or meta is False else ""),
+    }
+
+
+def signal_columns(confirmed: list[dict]) -> list[str]:
+    """The extra register columns for the confirmed signals, in catalog order."""
+    cols: list[str] = []
+    for s in confirmed:
+        names = NAMED_SIGNALS.get(s["code"], (s["code"].lower(),))
+        cols.extend(n for n in names if n not in cols and n not in COLUMNS)
+    return cols
+
+
+def _top_contact(prospects: list[dict]) -> dict:
+    """The best-scored contact still worth reaching, deliverable email first."""
+    rank = {"verified": 3, "risky": 2, "guess": 1}
+    live = [p for p in prospects if p.get("status") not in {"opted_out", "lost"}]
+    if not live:
+        return {}
+    return max(live, key=lambda p: (p.get("score") or 0, rank.get(p.get("email_status") or "", 0)))
+
+
+def _booking_key(row: dict):
+    """No booking or no website first, then most reviews, then best map rank."""
+    reviews = row.get("reviews")
+    rank = row.get("best_map_rank")
+    return (
+        0 if row.get("online_booking") in NO_BOOKING else 1,
+        -(reviews if isinstance(reviews, (int, float)) else -1),
+        rank if isinstance(rank, (int, float)) else float("inf"),
+        -(row.get("fit") or 0),
+    )
 
 
 def company_status(company: dict, prospects: list[dict], outbox: list[dict],
@@ -99,15 +231,24 @@ def company_status(company: dict, prospects: list[dict], outbox: list[dict],
     return "Not processed yet", "Found by search; website not read yet"
 
 
-async def build_register(query_db, config, company_id: str | None = None) -> list[dict]:
-    """Every company (or just ``company_id``), best fit first, as register rows."""
+async def build_register(query_db, config, company_id: str | None = None,
+                         sort: str = "fit", phone_only: bool = False) -> list[dict]:
+    """Every company (or just ``company_id``) as register rows.
+
+    ``sort`` is "fit" (best fit first) or "booking" (a call list: no online
+    booking or no website first, then most reviews, then best map rank).
+    ``phone_only`` keeps companies with a phone number. Each row carries
+    ``signal_columns``: the extra columns for the confirmed signals.
+    """
+    if sort not in SORTS:
+        raise ValueError(f"sort must be one of {', '.join(SORTS)}")
     one, args = ("", ()) if company_id is None else (" AND {col} = ?", (company_id,))
     companies = await query_db(
         "SELECT * FROM companies WHERE 1=1" + one.format(col="id") + " ORDER BY created_at", args)
     if not companies:
         return []
     prospects = await query_db(
-        "SELECT company_id, first_name, last_name, title, email, email_status, phone, status "
+        "SELECT company_id, first_name, last_name, title, email, email_status, phone, status, score "
         "FROM prospects WHERE 1=1" + one.format(col="company_id"), args)
     outbox = await query_db(
         "SELECT p.company_id, o.status, o.send_at FROM outbox o JOIN prospects p ON p.id = o.prospect_id "
@@ -116,10 +257,19 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
         "SELECT company_id, signal_code, value_text, value_num, observed_at FROM observations "
         "WHERE signal_code IN "
         "('DECISION_MAKER_TITLE', 'CONTACT_FORM_URL', 'HIRING_ROLE')" + one.format(col="company_id"), args)
+    confirmed = await query_db(
+        "SELECT code, value_type FROM signal_codes WHERE status = 'confirmed' ORDER BY rowid")
+    company_obs = await query_db(
+        "SELECT company_id, signal_code, value_text, value_num, observed_at, run_id "
+        "FROM observations WHERE prospect_id = ''" + one.format(col="company_id"), args)
+    extra = signal_columns(confirmed)
+    types = {s["code"]: s.get("value_type") or "text" for s in confirmed}
     by_p: dict[str, list] = {}
     by_o: dict[str, list] = {}
     by_obs: dict[str, list] = {}
-    for rows, by in ((prospects, by_p), (outbox, by_o), (observations, by_obs)):
+    by_all: dict[str, list] = {}
+    for rows, by in ((prospects, by_p), (outbox, by_o), (observations, by_obs),
+                     (company_obs, by_all)):
         for r in rows:
             by.setdefault(r["company_id"], []).append(r)
 
@@ -134,7 +284,14 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
         status, why = company_status(c, ps, by_o.get(cid, []), obs, dnc, send_to_risky)
         sector, area = c.get("industry") or "", c.get("location") or ""
         found = f"Found via {c['source']}" if c.get("source") else ""
+        latest = latest_signals(by_all.get(cid, []))
+        facts = company_facts(c, latest)
+        generic = {s.lower(): signal_value(s, t, latest.get(s, []))
+                   for s, t in types.items() if s not in NAMED_SIGNALS}
+        top = _top_contact(ps)
         rows.append({
+            **generic,
+            **facts,
             # id and fit_reasons are for the dashboard; the CSV leaves them out.
             "id": cid,
             "fit_reasons": reasons,
@@ -147,6 +304,10 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
             "why_selected": "; ".join(x for x in (found, " · ".join(reasons)) if x),
             "status": status,
             "why_not_contacted": why,
+            "top_contact": f"{top.get('first_name') or ''} {top.get('last_name') or ''}".strip(),
+            "top_contact_title": top.get("title") or "",
+            "top_contact_email": top.get("email") or "",
+            "email_status": top.get("email_status") or "",
             "contacts": _contacts(ps),
             "contact_form": next((o.get("value_text") or "" for o in obs
                                   if o.get("signal_code") == "CONTACT_FORM_URL"), ""),
@@ -155,8 +316,13 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
                 if o.get("value_text")))[:300],
             "found_via": c.get("source_url") or "",
             "first_found": (c.get("created_at") or "")[:10],
+            "signal_columns": extra,
         })
+    if phone_only:
+        rows = [r for r in rows if r["phone"].strip()]
     rows.sort(key=lambda r: r["fit"], reverse=True)
+    if sort == "booking":
+        rows.sort(key=_booking_key)
     return rows
 
 
@@ -198,10 +364,16 @@ def _cell(value):
     return text
 
 
+def columns(rows: list[dict]) -> list[str]:
+    """The register's columns: the fixed ones, then one per confirmed signal."""
+    return COLUMNS + list(rows[0].get("signal_columns") or []) if rows else list(COLUMNS)
+
+
 def to_csv(rows: list[dict]) -> str:
+    cols = columns(rows)
     buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=COLUMNS, extrasaction="ignore")
+    writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        writer.writerow({k: _cell(row.get(k)) for k in COLUMNS})
+        writer.writerow({k: _cell(row.get(k)) for k in cols})
     return buf.getvalue()

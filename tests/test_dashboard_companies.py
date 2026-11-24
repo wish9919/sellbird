@@ -143,3 +143,12 @@ def test_outbox_context_has_company_link_and_phones(env):
     assert item["context"]["company_id"] == "c1"
     assert item["context"]["company_phone"] == "+1 555 0100"
     assert item["context"]["phone"] == ""
+
+
+def test_call_list_export(client):
+    resp = client.get("/api/export/companies.csv?sort=booking&phone_only=true")
+    assert resp.status_code == 200
+    assert "call-list.csv" in resp.headers["content-disposition"]
+    lines = resp.text.lstrip("\ufeff").splitlines()
+    assert len(lines) == 2 and "Acme Forge" in lines[1]     # only Acme has a phone
+    assert client.get("/api/export/companies.csv?sort=nonsense").status_code == 400
