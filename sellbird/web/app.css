@@ -499,6 +499,8 @@ tr.clickable { cursor: pointer; }
 table.nowrap td { white-space: nowrap; }
 td a { text-decoration: none; }
 @media (hover: hover) { td a:hover { text-decoration: underline; } }
+/* A company name that opens the company: underlined so it reads as a link. */
+a.company-link, td a.company-link { text-decoration: underline; text-decoration-color: var(--text-3); }
 .cell-main { font-weight: 500; color: var(--text); }
 .cell-sub { font-size: var(--fs-caption); color: var(--text-3); margin-top: 1px; }
 .cell-stack { display: flex; flex-direction: column; min-width: 0; }

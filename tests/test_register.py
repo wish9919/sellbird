@@ -145,3 +145,22 @@ def test_cli_without_a_database_says_so(tmp_path, monkeypatch, capsys):
     cmd_companies(SimpleNamespace(out=str(tmp_path / "x.csv")))
     assert "No database yet" in capsys.readouterr().out
     assert not (tmp_path / "x.csv").exists()
+
+
+@pytest.mark.asyncio
+async def test_register_carries_company_and_contact_phones():
+    config = SimpleNamespace(
+        icp=SimpleNamespace(industries=["forging company"], titles=[], hiring_signals=[]),
+        compliance=SimpleNamespace(do_not_contact=[]))
+
+    async def query_db(sql, params=()):
+        if "FROM companies" in sql:
+            return [{**CO, "phone": "+1 555 0100"}]
+        if "FROM prospects" in sql:
+            return [{**p(), "phone": "555 0123"}]
+        return []
+
+    row = (await build_register(query_db, config))[0]
+    assert row["phone"] == "+1 555 0100"
+    assert "nora@acme.example [verified], 555 0123" in row["contacts"]
+    assert "phone" in to_csv([row]).splitlines()[0].split(",")

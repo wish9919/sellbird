@@ -155,3 +155,24 @@ def test_to_csv_ignores_extra_keys():
     text = to_csv([{**{c: "" for c in CSV_COLUMNS}, "email": "a@b.com", "junk": "x"}])
     assert "junk" not in text.splitlines()[0]
     assert "a@b.com" in text
+
+
+@pytest.mark.asyncio
+async def test_export_carries_person_and_company_phone(state):
+    import aiosqlite
+    from sellbird import storage
+    async with storage.connect(state.db_path) as db:
+        await db.execute("INSERT INTO companies (id, name, domain, phone) "
+                         "VALUES ('co1', 'Acme', 'acme.com', '+1 555 0100')")
+        await db.commit()
+    await state.add_prospect(Prospect(
+        first_name="Ada", last_name="Test", email="ada@acme.com", email_status="verified",
+        score=80, status="new", company="Acme", company_id="co1", phone="555 0123"))
+    await state.add_prospect(Prospect(
+        first_name="Bob", last_name="Test", email="bob@acme.com", email_status="verified",
+        score=70, status="new", company="Acme"))
+    rows = {r["first_name"]: r for r in await collect_prospects(state)}
+    assert rows["Ada"]["phone"] == "555 0123"
+    assert rows["Ada"]["company_phone"] == "+1 555 0100"
+    assert rows["Bob"]["phone"] == "" and rows["Bob"]["company_phone"] == ""
+    assert {"phone", "company_phone"} <= set(CSV_COLUMNS)

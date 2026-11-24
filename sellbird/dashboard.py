@@ -1188,7 +1188,11 @@ async def get_usage():
 
 @app.get("/api/prospects")
 async def get_prospects():
-    rows = await query_db("SELECT * FROM prospects ORDER BY created_at DESC LIMIT 200")
+    # company_phone: the business's own number (from discovery), for calling
+    # someone whose own number Sellbird never found.
+    rows = await query_db(
+        "SELECT p.*, COALESCE((SELECT c.phone FROM companies c WHERE c.id = p.company_id), '') "
+        "AS company_phone FROM prospects p ORDER BY p.created_at DESC LIMIT 200")
     # Someone whose opt-out was undone keeps a way to see what happened.
     undone = {r["pid"] for r in await query_db(
         "SELECT DISTINCT json_extract(details_json, '$.prospect_id') AS pid FROM actions "
@@ -1222,8 +1226,8 @@ async def _with_context(items: list[dict]) -> list[dict]:
 
     people = {r["id"]: r for r in (await query_db(
         "SELECT p.id, p.first_name, p.last_name, p.title, p.source, p.email_status, "
-        "p.score, p.personalization_notes, p.company_id, c.name AS company_name, "
-        "c.domain, c.website, c.description, c.industry AS found_by "
+        "p.score, p.personalization_notes, p.company_id, p.phone, c.name AS company_name, "
+        "c.domain, c.website, c.description, c.industry AS found_by, c.phone AS company_phone "
         "FROM prospects p LEFT JOIN companies c ON c.id = p.company_id "
         f"WHERE p.id IN ({_in(pids)})", tuple(pids)) if pids else [])}
     campaigns = {r["id"]: r["name"] for r in (await query_db(
@@ -1270,6 +1274,9 @@ async def _with_context(items: list[dict]) -> list[dict]:
         item["context"] = {
             "campaign": campaigns.get(item.get("campaign_id"), ""),
             "company": p.get("company_name", ""),
+            "company_id": p.get("company_id", ""),
+            "phone": p.get("phone") or "",
+            "company_phone": p.get("company_phone") or "",
             "website": p.get("website") or (f"https://{p['domain']}" if p.get("domain") else ""),
             "description": p.get("description", ""),
             "found_by": p.get("found_by", ""),
@@ -1832,7 +1839,7 @@ async def get_offers_accepted():
 async def get_conversations(awaiting: bool = False):
     rows = await query_db("""
         SELECT c.*, p.first_name, p.last_name, p.email as prospect_email, p.company,
-               p.status as prospect_status
+               p.company_id, p.status as prospect_status
         FROM conversations c
         LEFT JOIN prospects p ON c.prospect_id = p.id
         ORDER BY c.updated_at DESC LIMIT 100

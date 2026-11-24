@@ -19,7 +19,7 @@ logger = logging.getLogger("sellbird.export")
 # without remapping; extra columns are simply available as custom variables.
 CSV_COLUMNS = [
     "email", "first_name", "last_name", "company_name", "title",
-    "website", "linkedin_url", "industry", "personalization",
+    "website", "linkedin_url", "phone", "company_phone", "industry", "personalization",
     "email_status", "score", "seniority", "source", "status", "created_at",
 ]
 
@@ -80,6 +80,20 @@ async def collect_prospects(
         rows = [r for r in rows
                 if not do_not_contact_match(r.get("email") or "", _do_not_contact(config))]
 
+    # The business's own number (discovery fills it from map listings), for
+    # calling when Sellbird found no direct line for the person.
+    company_ids = sorted({r["company_id"] for r in rows if r.get("company_id")})
+    company_phones: dict[str, str] = {}
+    if company_ids:
+        async with storage.connect(state.db_path) as db:
+            for start in range(0, len(company_ids), 500):
+                chunk = company_ids[start:start + 500]
+                async with db.execute(
+                    f"SELECT id, phone FROM companies WHERE id IN ({','.join('?' for _ in chunk)})",
+                    chunk,
+                ) as cursor:
+                    company_phones.update({cid: phone or "" for cid, phone in await cursor.fetchall()})
+
     out = []
     for r in rows:
         out.append({
@@ -90,6 +104,8 @@ async def collect_prospects(
             "title": r.get("title", ""),
             "website": r.get("source_url", ""),
             "linkedin_url": r.get("linkedin_url", ""),
+            "phone": r.get("phone") or "",
+            "company_phone": company_phones.get(r.get("company_id") or "", ""),
             "industry": r.get("industry", ""),
             "personalization": r.get("personalization_notes", ""),
             "email_status": r.get("email_status", ""),

@@ -16,7 +16,7 @@ from sellbird.fit import company_fit, current_roles
 from sellbird.gate import do_not_contact_match
 
 COLUMNS = [
-    "company", "website", "sector", "area", "fit", "why_selected",
+    "company", "website", "phone", "sector", "area", "fit", "why_selected",
     "status", "why_not_contacted", "contacts", "contact_form", "hiring",
     "found_via", "first_found",
 ]
@@ -33,7 +33,8 @@ def _contacts(prospects: list[dict]) -> str:
         status = p.get("email_status") or "unchecked"
         label = f"{name}" + (f" ({title})" if title and title != "General inbox" else "")
         flag = " [not relevant]" if p.get("status") == "lost" else ""
-        out.append(f"{label}: {email} [{status}]{flag}")
+        phone = f", {p['phone']}" if p.get("phone") else ""
+        out.append(f"{label}: {email} [{status}]{phone}{flag}")
     return "; ".join(out)
 
 
@@ -106,7 +107,7 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
     if not companies:
         return []
     prospects = await query_db(
-        "SELECT company_id, first_name, last_name, title, email, email_status, status "
+        "SELECT company_id, first_name, last_name, title, email, email_status, phone, status "
         "FROM prospects WHERE 1=1" + one.format(col="company_id"), args)
     outbox = await query_db(
         "SELECT p.company_id, o.status, o.send_at FROM outbox o JOIN prospects p ON p.id = o.prospect_id "
@@ -139,6 +140,7 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
             "fit_reasons": reasons,
             "company": c.get("name") or c.get("domain") or "",
             "website": c.get("website") or (f"https://{c['domain']}" if c.get("domain") else ""),
+            "phone": c.get("phone") or "",
             "sector": sector,
             "area": area,
             "fit": fit,

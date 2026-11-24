@@ -1741,8 +1741,10 @@ function renderDeskContext(ctx) {
   const signals = Object.entries(ctx.signals || {})
     .map(([k, v]) => escHtml(k) + ': <b>' + escHtml(v) + '</b>').join('<br>');
   return '<div class="desk-context">' +
-    row('Company', escHtml(ctx.company)) +
+    row('Company', ctx.company ? companyLink(ctx.company_id, ctx.company) : '') +
     row('Website', site) +
+    row('Phone', ctx.phone ? phoneLink(ctx.phone)
+      : (ctx.company_phone ? phoneLink(ctx.company_phone) + ' <span class="muted">(office)</span>' : '')) +
     row('About', escHtml(ctx.description)) +
     row('Contact', who) +
     row('Found via', escHtml(Object.prototype.hasOwnProperty.call(CONTACT_SOURCES, ctx.contact_source)
@@ -2031,11 +2033,26 @@ async function sendingToggle(action) {
 
 const COMPANIES_PER_PAGE = 50;
 let _companiesPage = 0;
+// Like Contacts: the search lives outside the rows, so the 15-second refresh
+// re-renders them without losing what you typed.
+let _companyQuery = '';
+
+// A dialable tel: link, or plain text when there's nothing to dial.
+function phoneLink(phone) {
+  const digits = String(phone || '').replace(/[^\d+]/g, '');
+  if (!digits) return escHtml(phone || '');
+  return '<a href="tel:' + escHtml(digits) + '" onclick="event.stopPropagation()">' + escHtml(phone) + '</a>';
+}
+
+function backToCompanies() {
+  companyDrill = false;
+  loadCompanies();
+}
 
 async function loadCompanies() {
-  companyDrill = false;
   const el = document.getElementById('companies-list');
   const data = await api('/api/companies');
+  if (companyDrill) { if (data) _companies = data; return; }   // a company opened meanwhile
   if (!data) { el.innerHTML = offlineState(); return; }
   _companies = data;
   if (!data.length) {
@@ -2044,21 +2061,44 @@ async function loadCompanies() {
       'OpenStreetMap is free and needs no account.');
     return;
   }
+  if (!document.getElementById('company-rows')) {
+    el.innerHTML = '<div class="toolbar">' +
+      '<label class="search">' + icon('discover') +
+        '<input class="form-input" id="company-search" type="search" ' +
+        'placeholder="Search name, website, area, sector, phone" aria-label="Search companies" ' +
+        'oninput="_companyQuery=this.value;renderCompaniesPage(0)"></label>' +
+      '</div><div id="company-rows"></div>';
+    document.getElementById('company-search').value = _companyQuery;
+  }
   renderCompaniesPage(_companiesPage);
 }
 
+function companyMatches(c, q) {
+  if (!q) return true;
+  const digits = q.replace(/\D/g, '');
+  if (digits.length >= 3 && String(c.phone || '').replace(/\D/g, '').includes(digits)) return true;
+  return [c.name, c.domain, c.website, c.location, c.industry, c.phone]
+    .join(' ').toLowerCase().includes(q);
+}
+
 function renderCompaniesPage(page) {
-  const el = document.getElementById('companies-list');
-  const data = _companies;
+  const el = document.getElementById('company-rows');
+  if (!el) return;
+  const q = _companyQuery.trim().toLowerCase();
+  const data = _companies.map((c, i) => [c, i]).filter(([c]) => companyMatches(c, q));
+  if (!data.length) {
+    el.innerHTML = '<div class="table-card">' + emptyState(icon('discover'), 'No matches',
+      'No company matches that search.') + '</div>';
+    return;
+  }
   const pages = Math.max(1, Math.ceil(data.length / COMPANIES_PER_PAGE));
   _companiesPage = Math.min(Math.max(0, page), pages - 1);
   const start = _companiesPage * COMPANIES_PER_PAGE;
   let html = '<div class="table-card"><table class="nowrap"><thead><tr><th>Company</th>' +
     '<th title="Company fit, 0-100: sector, decision maker, reachability, buying signal. Hover a score for why.">Fit</th>' +
     '<th title="Hover a status for why the company was or wasn\'t contacted">Status</th>' +
-    '<th>Industry</th><th>Location</th><th class="num">Contacts</th><th>Added</th></tr></thead><tbody>';
-  data.slice(start, start + COMPANIES_PER_PAGE).forEach((c, j) => {
-    const i = start + j;
+    '<th>Phone</th><th>Industry</th><th>Location</th><th class="num">Contacts</th><th>Added</th></tr></thead><tbody>';
+  for (const [c, i] of data.slice(start, start + COMPANIES_PER_PAGE)) {
     const website = c.website || (c.domain ? 'https://' + c.domain : '');
     const domain = safeHref(website)
       ? '<a href="' + safeHref(website) + '" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">' +
@@ -2070,11 +2110,12 @@ function renderCompaniesPage(page) {
       '<td title="' + escHtml((c.fit_reasons || []).join(' · ')) + '">' +
         (typeof c.fit === 'number' ? meterHtml(c.fit) : '') + '</td>' +
       '<td title="' + escHtml(c.register_why || '') + '">' + escHtml(c.register_status || '') + '</td>' +
+      '<td>' + phoneLink(c.phone) + '</td>' +
       '<td>' + (c.industry ? '<span class="tag">' + escHtml(c.industry) + '</span>' : '') + '</td>' +
       '<td>' + escHtml(c.location) + '</td>' +
       '<td class="num">' + (c.contact_count || 0) + '</td>' +
       '<td class="muted">' + relTime(c.created_at) + '</td></tr>';
-  });
+  }
   const pager = pages > 1
     ? ' &nbsp; <button class="btn btn-ghost btn-sm" ' + (_companiesPage === 0 ? 'disabled ' : '') +
         'onclick="renderCompaniesPage(' + (_companiesPage - 1) + ')">&larr; Prev</button> ' +
@@ -2082,9 +2123,11 @@ function renderCompaniesPage(page) {
       ' <button class="btn btn-ghost btn-sm" ' + (_companiesPage >= pages - 1 ? 'disabled ' : '') +
         'onclick="renderCompaniesPage(' + (_companiesPage + 1) + ')">Next &rarr;</button>'
     : '';
+  const total = _companies.length;
   el.innerHTML = html + '</tbody></table></div>' +
     '<div class="table-foot">' + (start + 1) + '–' + Math.min(start + COMPANIES_PER_PAGE, data.length) +
-    ' of ' + data.length + ' compan' + (data.length === 1 ? 'y' : 'ies') + pager + '</div>';
+    ' of ' + data.length + (q ? ' matching (' + total + ' in all)' : ' compan' + (total === 1 ? 'y' : 'ies')) +
+    pager + '</div>';
 }
 
 // Basic facts about one company, above its contacts: where it came from,
@@ -2116,6 +2159,7 @@ function companyInfoCard(company, profile) {
     '<span class="meta">' + (typeof company.fit === 'number' ? 'Fit ' + company.fit + ' / 100' : '') + '</span></div>' +
     '<table><tbody>' +
     row('Website', link(website, c.domain || website)) +
+    row('Phone', c.phone ? phoneLink(c.phone) : '') +
     row('Sector', escHtml(c.industry)) +
     row('Area', escHtml(c.location)) +
     row('Why selected', escHtml(reg.why_selected || (company.fit_reasons || []).join(' · '))) +
@@ -2135,14 +2179,33 @@ function companyInfoCard(company, profile) {
 
 async function showCompanyContacts(index) {
   const company = _companies[index];
-  if (!company) return;
+  if (company) showCompany(company);
+}
+
+// From a contact, a conversation or an Outbox draft: that contact's company.
+async function openCompany(companyId) {
+  if (!companyId) return;
+  goTab('companies');
+  companyDrill = true;   // the list load goTab started won't paint over it
+  let company = _companies.find(c => c.id === companyId);
+  if (!company) {
+    const profile = await api('/api/companies/' + encodeURIComponent(companyId) + '/profile');
+    company = profile && profile.company;
+  }
+  if (company) showCompany(company);
+  else backToCompanies();
+}
+
+async function showCompany(company) {
   companyDrill = true;
+  window.scrollTo(0, 0);
   const el = document.getElementById('companies-list');
   const [data, profile] = await Promise.all([
     api('/api/companies/' + encodeURIComponent(company.id) + '/contacts'),
     api('/api/companies/' + encodeURIComponent(company.id) + '/profile'),
   ]);
-  let html = '<button class="btn btn-ghost btn-sm" onclick="loadCompanies()" style="margin-bottom:12px">' +
+  if (!companyDrill || currentTab !== 'companies') return;   // left meanwhile
+  let html = '<button class="btn btn-ghost btn-sm" onclick="backToCompanies()" style="margin-bottom:12px">' +
     '&larr; All companies</button>' + companyInfoCard(company, profile) +
     '<div class="card flush"><div class="card-head"><h3>Contacts</h3>' +
     '<span class="meta">' + escHtml([company.industry, company.location].filter(Boolean).join(' · ')) + '</span></div>';
@@ -2212,7 +2275,7 @@ async function loadProspects() {
   if (!document.getElementById('contact-rows')) {
     el.innerHTML = '<div class="toolbar">' +
       '<label class="search">' + icon('discover') +
-        '<input class="form-input" id="contact-search" type="search" placeholder="Search name, company, email" ' +
+        '<input class="form-input" id="contact-search" type="search" placeholder="Search name, company, email, phone" ' +
         'aria-label="Search contacts" oninput="_contactQuery=this.value;renderContacts()"></label>' +
       '<div class="segmented" id="contact-filters" role="group" aria-label="Filter by status"></div>' +
       '</div><div id="contact-rows"></div>';
@@ -2220,6 +2283,12 @@ async function loadProspects() {
     document.getElementById('contact-search').value = _contactQuery;
   }
   renderContacts();
+}
+
+// A company name that opens the company, or plain text with nothing to open.
+function companyLink(companyId, name) {
+  if (!companyId) return escHtml(name || '');
+  return '<a href="#" class="company-link" onclick="event.preventDefault();event.stopPropagation();openCompany(' + jsq(companyId) + ')">' + escHtml(name || 'Company') + '</a>';
 }
 
 function contactMatches(p, f) {
@@ -2237,7 +2306,8 @@ function renderContacts() {
   const filtersEl = document.getElementById('contact-filters');
   if (!rowsEl) return;
   const q = _contactQuery.trim().toLowerCase();
-  const found = p => !q || [p.first_name, p.last_name, p.company, p.email, p.title].join(' ').toLowerCase().includes(q);
+  const found = p => !q || [p.first_name, p.last_name, p.company, p.email, p.title, p.phone, p.company_phone]
+    .join(' ').toLowerCase().includes(q);
   filtersEl.innerHTML = CONTACT_FILTERS.map(f =>
     '<button class="' + (f[0] === _contactFilter ? 'on' : '') + '" aria-pressed="' + (f[0] === _contactFilter) + '" onclick="setContactFilter(\'' + f[0] + '\')">' +
       f[1] + ' <span class="n">' + _prospects.filter(p => contactMatches(p, f[0]) && found(p)).length + '</span></button>'
@@ -2255,10 +2325,11 @@ function renderContacts() {
     html += '<tr><td><div class="cell-row"><span class="avatar">' + initials(p.first_name, p.last_name) + '</span>' +
         '<div class="cell-stack"><span class="cell-main">' + escHtml(p.first_name) + ' ' + escHtml(p.last_name) + '</span>' +
         '<span class="cell-sub">' + escHtml(p.title) + '</span></div></div></td>' +
-      '<td>' + escHtml(p.company) + '</td>' +
+      '<td>' + companyLink(p.company_id, p.company) + '</td>' +
       '<td><div class="cell-stack"><span>' + escHtml(p.email) + '</span>' +
-        '<span class="cell-sub">' + [emailTag(p).trim(), p.phone ? escHtml(p.phone) +
-          (p.phone_verified ? ' <span class="verified" title="Phone verified">&#10003;</span>' : '') : '']
+        '<span class="cell-sub">' + [emailTag(p).trim(), p.phone ? phoneLink(p.phone) +
+          (p.phone_verified ? ' <span class="verified" title="Phone verified">&#10003;</span>' : '')
+          : (p.company_phone ? '<span title="The business\'s number">' + phoneLink(p.company_phone) + ' (office)</span>' : '')]
           .filter(Boolean).join(' · ') + '</span>' +
         '</div></td>' +
       '<td>' + (p.score || p.score === 0 ? meterHtml(p.score) : '') + '</td>' +
@@ -2611,7 +2682,8 @@ function convoCard(c) {
   return '<div class="convo-card"><div class="convo-head">' +
     '<span class="avatar">' + initials(c.first_name, c.last_name) + '</span>' +
     '<div><h3>' + escHtml(name) + '</h3><div class="sub">' +
-      escHtml([c.company, c.prospect_email].filter(Boolean).join(' · ')) + ' · ' + relTime(c.updated_at) + '</div></div>' +
+      [c.company ? companyLink(c.company_id, c.company) : '', escHtml(c.prospect_email || '')]
+        .filter(Boolean).join(' · ') + ' · ' + relTime(c.updated_at) + '</div></div>' +
     // An escalation's intent badge says the same as its status: show one.
     '<div class="tags">' + (c.intent && !(c.status === 'needs_human' && c.intent === 'escalate') ? badge(c.intent) : '') +
       stage + badge(c.status) + '</div></div>' +

@@ -39,15 +39,17 @@ def env(tmp_path, monkeypatch):
     asyncio.run(_init())
     with sqlite3.connect(db) as c:
         c.executemany(
-            "INSERT INTO companies (id, name, domain, website, industry, location, source, source_url) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'discover:test', ?)",
+            "INSERT INTO companies (id, name, domain, website, industry, location, source, source_url, phone) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'discover:test', ?, ?)",
             [("c1", "Acme Forge", "acme.example", "https://acme.example", "forging company",
-              "Springfield", "https://search.example/r1"),
-             ("c2", "Quiet Mill", "quiet.example", "", "magazine", "Springfield", ""),
-             ("c3", "Blocked Co", "blocked.example", "", "forging company", "Springfield", "")])
+              "Springfield", "https://search.example/r1", "+1 555 0100"),
+             ("c2", "Quiet Mill", "quiet.example", "", "magazine", "Springfield", "", ""),
+             ("c3", "Blocked Co", "blocked.example", "", "forging company", "Springfield", "", "")])
         c.execute("INSERT INTO prospects (id, company_id, first_name, last_name, title, email, "
-                  "email_status, status) VALUES ('p1', 'c1', 'Nora', 'Vale', 'Managing Director', "
-                  "'nora@acme.example', 'verified', 'new')")
+                  "email_status, status, company) VALUES ('p1', 'c1', 'Nora', 'Vale', 'Managing Director', "
+                  "'nora@acme.example', 'verified', 'new', 'Acme Forge')")
+        c.execute("INSERT INTO prospects (id, company_id, first_name, email, status, company, phone) "
+                  "VALUES ('p2', '', 'Lone', 'lone@solo.example', 'new', 'Solo Ltd', '555 0199')")
         c.execute("INSERT INTO observations (id, company_id, prospect_id, signal_code, value_text, "
                   "evidence_url) VALUES ('o1', 'c1', '', 'HIRING_ROLE', 'Forklift Operator', "
                   "'https://acme.example/careers')")
@@ -85,7 +87,8 @@ def test_register_csv_lists_every_company(client):
     assert resp.status_code == 200
     assert "company-register.csv" in resp.headers["content-disposition"]
     lines = resp.text.lstrip("﻿").splitlines()
-    assert lines[0].startswith("company,website,sector,area,fit,why_selected,status")
+    assert lines[0].startswith("company,website,phone,sector,area,fit,why_selected,status")
+    assert "+1 555 0100" in resp.text
     assert len(lines) == 4
     assert "Quiet Mill" in resp.text and "Not processed yet" in resp.text
 
@@ -103,3 +106,40 @@ def test_register_export_failure_is_an_error(client, monkeypatch):
         raise RuntimeError("boom")
     monkeypatch.setattr(register, "build_register", broken)
     assert client.get("/api/export/companies.csv").status_code == 500
+
+
+def test_companies_carry_their_phone(client):
+    rows = {r["id"]: r for r in client.get("/api/companies").json()}
+    assert rows["c1"]["phone"] == "+1 555 0100"
+    assert rows["c2"]["phone"] == ""
+
+
+def test_contacts_link_to_their_company_and_its_phone(client):
+    rows = {r["id"]: r for r in client.get("/api/prospects").json()}
+    assert rows["p1"]["company_id"] == "c1"
+    assert rows["p1"]["company_phone"] == "+1 555 0100"
+    # No company on file: nothing to link and no office number, but their own phone stays.
+    assert rows["p2"]["company_phone"] == "" and rows["p2"]["phone"] == "555 0199"
+
+
+def test_company_contacts_list_only_that_company(client):
+    rows = client.get("/api/companies/c1/contacts").json()
+    assert [r["id"] for r in rows] == ["p1"]
+    assert client.get("/api/companies/c2/contacts").json() == []
+
+
+def test_conversations_carry_the_company_id(client, env):
+    with sqlite3.connect(dash.DB_PATH) as c:
+        c.execute("INSERT INTO conversations (id, prospect_id, status, stage, thread_json) "
+                  "VALUES ('v1', 'p1', 'open', 'engaged', '[]')")
+    rows = client.get("/api/conversations").json()
+    assert rows[0]["company_id"] == "c1" and rows[0]["company"] == "Acme Forge"
+
+
+def test_outbox_context_has_company_link_and_phones(env):
+    async def run():
+        return await dash._with_context([{"prospect_id": "p1", "campaign_id": ""}])
+    item = asyncio.run(run())[0]
+    assert item["context"]["company_id"] == "c1"
+    assert item["context"]["company_phone"] == "+1 555 0100"
+    assert item["context"]["phone"] == ""
