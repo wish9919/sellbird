@@ -25,7 +25,7 @@ from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
 from sellbird.models.campaign import Campaign, EmailStep
 from sellbird.state import WRITABLE_EMAIL_STATUSES, StateManager
 from sellbird.sending_mode import sync_sending_mode
-from sellbird.site_facts import site_facts
+from sellbird.site_facts import listing_facts, site_facts
 from sellbird.startups import startup_facts
 from sellbird.untrusted import UNTRUSTED_RULE, fence
 
@@ -519,16 +519,18 @@ class Writer:
 
     async def _write_personal_email(self, prospect) -> dict | None:
         """One grounded draft for one person. Facts in, one email out."""
+        rules = getattr(self, "email_rules", "")
         inbox_rule = ""
         if prospect.is_company_inbox:
             facts = [
                 f"- Name: unknown (the company's general inbox, {prospect.email})",
                 f"- Company: {prospect.company}",
             ]
+            greet = ("greet them as the OPERATOR'S EMAIL RULES say." if rules else
+                     "open with 'Hi there' or\n  address the company's team.")
             inbox_rule = (
                 "\n- This goes to the company's general inbox, most likely read by the owner"
-                "\n  or the office manager. Use no first name; open with 'Hi there' or"
-                "\n  address the company's team.")
+                "\n  or the office manager. Use no first name; " + greet)
         else:
             facts = [
                 f"- Name: {prospect.full_name()}",
@@ -555,6 +557,7 @@ class Writer:
                 facts.append(
                     f"- Signal ({signal.get('type', 'signal')}): {signal.get('detail', '')}"
                 )
+        facts.extend(await listing_facts(getattr(self, "state", None), prospect.company_id))
         facts.extend(await self._site_facts(prospect.company_id))
         if prospect.personalization_notes:
             facts.append(f"- Research notes: {prospect.personalization_notes}")
@@ -579,7 +582,6 @@ class Writer:
         if startup is not None:
             prompt += self._startup_playbook()
         prompt += await self._feedback_block([prospect.id])
-        rules = getattr(self, "email_rules", "")
         prompt += offer_block(self.config)
         prompt += operator_rules_block(rules)
         if rules:
@@ -632,11 +634,14 @@ Return ONLY JSON: {{"subject": "...", "body": "..."}}"""
             for p in prospects[:5]  # Show sample for context
         )
         inbox_batch = all(p.is_company_inbox for p in prospects)
+        rules = getattr(self, "email_rules", "")
         if inbox_batch:
+            greet = ("Greet the company's team as the OPERATOR'S\n  EMAIL RULES say." if rules
+                     else "Greet with 'Hi there' or the company's team.")
             merge_rule = (
                 "- These go to each company's general inbox, so no names are known.\n"
                 "  Use {{company}} as the merge variable in every email and NEVER\n"
-                "  {{first_name}} or {{title}}. Greet with 'Hi there' or the company's team."
+                "  {{first_name}} or {{title}}. " + greet
             )
         else:
             merge_rule = (
@@ -677,15 +682,15 @@ Pricing: {self.config.product.pricing}"""
         # Campaign notes only: this template goes to the whole batch, so a
         # note about one person ("met her at the expo") must never reach it.
         prompt += await self._feedback_block([])
-        rules = getattr(self, "email_rules", "")
         prompt += offer_block(self.config)
         prompt += operator_rules_block(rules)
         if rules:
             shape = (
                 "- Email 1 is the first touch, email 2 a follow-up 3 days later, email 3 a\n"
-                "  last one 4 days after that. Follow the OPERATOR'S EMAIL RULES above for\n"
-                "  each one's length, structure, what it says about the product, links and\n"
-                "  subject line.")
+                "  last one 4 days after that, unless the OPERATOR'S EMAIL RULES give other\n"
+                "  gaps: delay_days is each email's gap in days after the one before.\n"
+                "  Follow the OPERATOR'S EMAIL RULES above for each one's length, structure,\n"
+                "  what it says about the product, links and subject line.")
             style = ""
             strict = ("- Follow every rule in the STRICT EMAIL RULES above that the operator's\n"
                       "  rules don't replace.")
@@ -758,9 +763,11 @@ Return ONLY a JSON array (no markdown fences, no commentary):
                 body = with_sign_off(body, self.config.persona.name)
             return {**d, "subject": tidy(str(d.get("subject") or "")), "body": body}
 
+        avoid = getattr(getattr(self.config, "writer", None), "avoid_words", None) or ()
+
         def problems(d: dict) -> list[str]:
             return style_problems(d["subject"], d["body"], kind="cold", step=step,
-                                  names=names, shape=shape)
+                                  names=names, shape=shape, avoid=avoid)
 
         draft = finish(draft)
         found = problems(draft)

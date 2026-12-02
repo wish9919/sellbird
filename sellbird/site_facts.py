@@ -67,3 +67,37 @@ async def site_facts(state, company_id: str) -> list[str]:
             "  - Their robots.txt blocks AI crawlers, so AI search answers can't "
             "read their site")
     return [HEADER] + facts if facts else []
+
+
+# Discovery providers whose ratings are Google's (see collectors/discover.py).
+_GOOGLE_PROVIDERS = ("dataforseo", "serper", "scavio")
+
+
+async def listing_facts(state, company_id: str) -> list[str]:
+    """Their star rating and review count, from the business listing
+    discovery found them in (Google's, for the maps and search providers), or
+    [] when either is unknown.
+
+    Unlike a homepage read, these are the listing's own numbers, so the
+    writer may state them as fact. Counts only grow, so the line says when it
+    was counted.
+    """
+    if not company_id or state is None:
+        return []
+    lookup = getattr(state, "get_observations", None)
+    if lookup is None:
+        return []
+    try:
+        rows = await lookup(company_id=company_id, latest_only=True, limit=500)
+    except Exception:
+        return []
+    latest = {r.get("signal_code"): r for r in rows}
+    rating = (latest.get("REVIEW_RATING") or {}).get("value_num")
+    count = (latest.get("REVIEW_COUNT") or {}).get("value_num")
+    if not rating or not count:
+        return []
+    provider = str((latest.get("FOUND_IN_SERP") or {}).get("value_text") or "")
+    where = "their Google listing" if provider.startswith(_GOOGLE_PROVIDERS) else "their business listing"
+    counted = str((latest.get("REVIEW_COUNT") or {}).get("observed_at") or "")[:10]
+    when = f", counted {counted}" if counted else ""
+    return [f"- Reviews on {where}: {float(rating):.1f} stars from {int(count)} reviews{when}"]

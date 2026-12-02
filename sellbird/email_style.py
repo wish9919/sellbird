@@ -128,8 +128,20 @@ def _first_line(body: str) -> str:
     return ""
 
 
+def _avoided(lowered: str, avoid) -> list[str]:
+    """The operator's avoided words (writer.avoid_words) in ``lowered``, as
+    written in the setting; a plural counts."""
+    hits = []
+    for word in avoid or ():
+        word = " ".join(str(word or "").split())
+        if word and re.search(r"(?<![\w-])" + re.escape(word.lower()).replace("'", "['’]")
+                              + r"(?:e?s)?(?![\w-])", lowered):
+            hits.append(word)
+    return hits
+
+
 def style_problems(subject: str, body: str, *, kind: str = "cold", step: int = 1,
-                   names=(), shape: bool = True) -> list[str]:
+                   names=(), shape: bool = True, avoid=()) -> list[str]:
     """Why this email breaks Sellbird's writing rules, or [] when it doesn't.
 
     kind: "cold" for a sequence email, "reply" for an answer to someone.
@@ -138,6 +150,7 @@ def style_problems(subject: str, body: str, *, kind: str = "cold", step: int = 1
         it is never read as a tell.
     shape: False when the operator's own email rules set length and
         structure; the always-rules still apply.
+    avoid: the operator's own words to keep out (writer.avoid_words).
 
     Each reason says what to change, in words a person editing the draft can
     act on.
@@ -162,6 +175,10 @@ def style_problems(subject: str, body: str, *, kind: str = "cold", step: int = 1
     if hits:
         shown = ", ".join(f'"{h}"' for h in hits[:4])
         reasons.append(f"sounds AI-written or salesy: {shown}")
+    avoided = _avoided(lowered, avoid)
+    if avoided:
+        shown = ", ".join(f'"{w}"' for w in avoided[:4])
+        reasons.append(f"uses a word the sender never uses: {shown}; say it another way")
 
     if kind == "cold" and shape:
         cap = max_words(step)

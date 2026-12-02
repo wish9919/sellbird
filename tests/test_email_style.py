@@ -267,3 +267,39 @@ def test_training_suggests_offers_and_never_picks_or_replaces_yours():
     empty = merge_trained_config(learned, {"persona": {"company": "C", "email": "a@c.com"},
                                            "product": {"name": "P", "offer": {"entry": ""}}})
     assert empty["product"]["offer"]["entry"] == ""
+
+
+# ── writer.avoid_words: the sender's own words to keep out ──
+
+
+@pytest.mark.parametrize("body,hit", [
+    ("Sam, our platform takes deposits. Want a look?", "platform"),
+    ("Sam, two Platforms already push jobs on you. Want a look?", "platform"),
+    ("Sam, it uses AI to book jobs. Want a look?", "AI"),
+    ("Sam, unlike a marketplace, you set the price. Want a look?", "marketplace"),
+])
+def test_an_avoided_word_is_refused_in_any_case_or_plural(body, hit):
+    found = style_problems("deposits", body, avoid=["platform", "AI", "marketplace"])
+    assert any(f'"{hit}"' in r and "never uses" in r for r in found)
+
+
+@pytest.mark.parametrize("body", [
+    "Sam, said you were booked out. Want a hand?",          # "ai" inside a word
+    "Sam, the platforming game is fine. Want a hand?",       # a longer word
+])
+def test_an_avoided_word_inside_another_word_is_fine(body):
+    assert style_problems("booked out", body, avoid=["AI", "platform"]) == []
+
+
+def test_an_avoided_word_in_their_own_name_is_fine():
+    body = "Hi Platform Detailing team, 40 five star reviews. Want a hand?"
+    assert style_problems("deposits", body, avoid=["platform"], names=["Platform Detailing"]) == []
+
+
+def test_avoided_words_are_tidied_and_capped():
+    from pydantic import ValidationError
+    from sellbird.config import WriterConfig
+    assert WriterConfig(avoid_words=" platform , AI,, platform").avoid_words == ["platform", "AI"]
+    assert WriterConfig(avoid_words=None).avoid_words == []
+    with pytest.raises(ValidationError):
+        WriterConfig(avoid_words=["x" * 41])

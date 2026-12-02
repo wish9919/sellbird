@@ -218,3 +218,40 @@ async def test_the_company_location_reaches_the_prompt(state):
     cid = await state.add_company(
         Company(name="Acme", domain="acme.example", location="Exampleville, Testland"))
     assert "- Location: Exampleville, Testland" in await prompt_for(state, cid)
+
+
+# ── the listing's rating and review count ──
+
+
+async def listed(state, provider="dataforseo_maps", **signals):
+    cid = await state.add_company(Company(name="Acme", domain="acme.example"))
+    await state.add_observation(company_id=cid, signal_code="FOUND_IN_SERP",
+                                collector="discover", value_text=provider)
+    for code, value in signals.items():
+        await state.add_observation(
+            company_id=cid, signal_code=code, collector="discover", value_num=value)
+    return cid
+
+
+@pytest.mark.asyncio
+async def test_rating_and_review_count_are_a_fact(state):
+    from sellbird.site_facts import listing_facts
+    cid = await listed(state, REVIEW_RATING=4.9, REVIEW_COUNT=212)
+    [line] = await listing_facts(state, cid)
+    assert line.startswith("- Reviews on their Google listing: 4.9 stars from 212 reviews, counted 2")
+
+
+@pytest.mark.asyncio
+async def test_a_listing_from_elsewhere_isnt_called_google(state):
+    from sellbird.site_facts import listing_facts
+    cid = await listed(state, provider="tinyfish", REVIEW_RATING=5, REVIEW_COUNT=8)
+    assert "their business listing: 5.0 stars from 8 reviews" in (await listing_facts(state, cid))[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signals", [{}, {"REVIEW_RATING": 4.5}, {"REVIEW_COUNT": 30},
+                                     {"REVIEW_RATING": 0, "REVIEW_COUNT": 0}])
+async def test_half_a_listing_is_no_fact(state, signals):
+    from sellbird.site_facts import listing_facts
+    assert await listing_facts(state, await listed(state, **signals)) == []
+    assert await listing_facts(None, "x") == [] and await listing_facts(state, "") == []

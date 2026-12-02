@@ -17,7 +17,7 @@ channels:
                 require_approval, send_to_risky, min_write_score, max_bounce_rate, follow_ups, warmup, send_window, signature }
 usage:        { max_daily_claude_percent, heartbeat_interval_minutes, quiet_hours }
 brain:        { provider: claude | codex, model, reasoning_effort }   # optional; claude by default
-writer:       { humanizer, site_facts, require_tip }   # optional; humanizer true adds one editing pass per batch using ~/.claude/skills/humanizer/SKILL.md
+writer:       { humanizer, site_facts, require_tip, email_rules, avoid_words }   # optional; humanizer true adds one editing pass per batch using ~/.claude/skills/humanizer/SKILL.md
               # site_facts (default true): the Writer sees what the free homepage signals found (no structured data,
               # a stale or very small site, AI crawlers blocked) so an email can name one concrete thing to change.
               # They come from an automated read of one page and can be wrong, so check a draft's claim
@@ -27,6 +27,9 @@ writer:       { humanizer, site_facts, require_tip }   # optional; humanizer tru
               # marked "no_tip" and skipped, instead of getting a draft that says it has no advice. The dashboard shows
               # them as "Nothing to write about yet"; `sellbird retry-writes --no-tip` puts them back in line.
               # email_rules: your own markdown rules for the emails' shape (see The skills library)
+              # avoid_words: words your emails never use, on top of Sellbird's own list ("platform", "AI").
+              # Whole words, any case, plurals too; a draft using one is rewritten once, then dropped.
+              # Every first email also gets the star rating and review count from the business's listing.
 ```
 
 `min_write_score` (0-100, default 0) is the lowest Scout fit score the writer

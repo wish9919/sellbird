@@ -278,3 +278,70 @@ def test_today_says_the_writer_is_stopped(monkeypatch):
             items = c.get("/api/today").json()["items"]
     card = next(i for i in items if i["key"] == "email-rules")
     assert "email_rules.md doesn't exist" in card["detail"]
+
+
+# ── Operator rules own the greeting, the gaps and the words ──
+
+
+async def inbox_prospect(state):
+    from sellbird.models.prospect import COMPANY_INBOX_SOURCE
+    pid = await state.add_prospect(Prospect(
+        first_name="", last_name="", title="General inbox", company="Ana Co",
+        industry="Roofing", email="hello@ana.test", email_status="verified",
+        source=COMPANY_INBOX_SOURCE))
+    return await state.get_prospect(pid)
+
+
+@pytest.mark.asyncio
+async def test_with_rules_a_company_inbox_is_greeted_as_the_rules_say(state):
+    p = await inbox_prospect(state)
+    assert p.is_company_inbox
+    brain = RecordingBrain({"subject": "hi", "body": "Hi"})
+    await writer(brain, state, RULES)._write_personal_email(p)
+    await writer(brain, state, "")._write_personal_email(p)
+    with_rules, built_in = brain.prompts
+    assert "greet them as the OPERATOR'S EMAIL RULES say" in with_rules
+    assert "'Hi there'" not in with_rules
+    assert "open with 'Hi there' or" in built_in
+
+    brain = RecordingBrain(SEQ)
+    await writer(brain, state, RULES, provider="instantly")._write_sequence([p])
+    assert "Greet the company's team as the OPERATOR'S" in brain.prompts[0]
+    assert "'Hi there'" not in brain.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_rules_may_set_the_gaps_between_emails(state):
+    prompt = await sequence_prompt(state, RULES)
+    assert "unless the OPERATOR'S EMAIL RULES give other" in prompt
+    assert "delay_days is each email's gap in days after the one before" in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_draft_with_an_avoided_word_is_rewritten(state):
+    class Rewriter(RecordingBrain):
+        async def think_json(self, prompt, **kw):
+            self.prompts.append(prompt)
+            return {"subject": "deposits", "body": "Hi Ana, deposits on confirm. Keen?\n\nSam"}
+    w = writer(Rewriter(None), state, RULES)
+    w.config.writer.avoid_words = ["platform"]
+    kept = await w._keep_to_rules({"subject": "deposits", "body": "Hi Ana, our platform takes deposits."},
+                                  step=1, names=["Ana Co"])
+    assert kept["body"].startswith("Hi Ana, deposits on confirm")
+    assert '"platform"' in w.brain.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_the_listing_rating_reaches_the_first_email(state):
+    from sellbird.models.company import Company
+    from sellbird.signals import seed_signal_catalog
+    await seed_signal_catalog(state)
+    cid = await state.add_company(Company(name="Ana Co", domain="ana.test"))
+    for code, value in (("REVIEW_RATING", 5.0), ("REVIEW_COUNT", 41)):
+        await state.add_observation(company_id=cid, signal_code=code, collector="discover", value_num=value)
+    pid = await state.add_prospect(Prospect(
+        first_name="Ana", last_name="Doe", title="Owner", company="Ana Co", company_id=cid,
+        email="ana@ana.test", email_status="verified"))
+    brain = RecordingBrain({"subject": "hi", "body": "Hi"})
+    await writer(brain, state, RULES)._write_personal_email(await state.get_prospect(pid))
+    assert "5.0 stars from 41 reviews" in brain.prompts[0]

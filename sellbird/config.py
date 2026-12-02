@@ -843,6 +843,23 @@ class WriterConfig(BaseModel):
     # written for, instead of getting a draft that says it has no advice. Put
     # them back with `sellbird retry-writes --no-tip`, once more is known.
     require_tip: bool = False
+    # Words your emails never use, on top of Sellbird's own list (whole words,
+    # any case, plurals too): "platform", "AI". The Writer rewrites a draft
+    # that uses one, once, and drops it if the rewrite still does.
+    avoid_words: list[str] = []
+
+    @field_validator("avoid_words", mode="before")
+    @classmethod
+    def _clean_avoid_words(cls, v):
+        if v is None:
+            return []
+        if isinstance(v, str):
+            v = v.split(",")
+        words = [" ".join(str(x or "").split()) for x in v]
+        words = [w for w in dict.fromkeys(words) if w]
+        if len(words) > 50 or any(len(w) > 40 for w in words):
+            raise ValueError("writer.avoid_words: keep it to 50 words or phrases of at most 40 characters.")
+        return words
 
     @field_validator("email_rules", mode="before")
     @classmethod
