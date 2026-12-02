@@ -48,6 +48,26 @@ MIN_FOLLOW_UP_GAP = timedelta(days=1)
 
 logger = logging.getLogger("sellbird.sender")
 
+# A map listing's title often carries a tagline after the name: "Acme Tint |
+# Ceramic Coating Experts", "Acme Detailing - Premium Car Care in Springfield".
+_LISTING_SEPARATOR = re.compile(r"\s+(\||-|–|—)\s+")
+
+
+def display_company(name: str) -> str:
+    """The business's own name, without a listing title's tagline: what
+    {{company}} renders as, so "Hi {{company}} team" doesn't read like a
+    search result. It stops at a " | ", or at a dash followed by three or
+    more words; "Smith - Jones Plumbing" stays whole."""
+    name = " ".join((name or "").split())
+    parts = _LISTING_SEPARATOR.split(name)   # name, separator, name, separator, ...
+    short = parts[0]
+    for i in range(1, len(parts) - 1, 2):
+        separator, segment = parts[i], parts[i + 1]
+        if separator == "|" or len(segment.split()) >= 3:
+            break
+        short += f" {separator} {segment}"
+    return short if len(short) >= 3 else name
+
 # Max sends drained per heartbeat cycle — spreads volume through the day
 # instead of bursting the daily cap in one minute.
 MAX_SENDS_PER_CYCLE = 8
@@ -628,12 +648,12 @@ class Sender:
             # A company inbox has no name; "there" keeps "Hi {{first_name}}," readable.
             "first_name": prospect.first_name or ("there" if prospect.is_company_inbox else ""),
             "last_name": prospect.last_name,
-            "company": prospect.company,
+            "company": display_company(prospect.company),
             "title": prospect.title,
             "personalization": prospect.personalization_notes,
         }
         # "{{company}}'s" for "Parkes Builders" should read "Builders'".
-        company = prospect.company or ""
+        company = replacements["company"] or ""
         if company.endswith(("s", "S")):
             for tag in ("{{company}}", "{{ company }}"):
                 text = text.replace(tag + "'s", company + "'")
