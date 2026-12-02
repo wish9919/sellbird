@@ -15,6 +15,7 @@ import re
 from datetime import datetime, timezone
 
 from sellbird.brain import Brain
+from sellbird.business_name import business_name, display_company, use_name
 from sellbird.config import EmailRulesError, SellbirdConfig, compliance_of, load_email_rules
 from sellbird.email_style import (
     BREAKUP_MAX_WORDS, FIRST_EMAIL_MAX_WORDS, FOLLOW_UP_MAX_WORDS,
@@ -77,7 +78,8 @@ MERGE_VAR = re.compile(r"\{\{\s*\w+\s*\}\}")
 def _names(prospect) -> list[str]:
     """Text that belongs to the prospect (their name, their company), so the
     style rules never read "Elevate Fitness" as an AI tell."""
-    return [n for n in (getattr(prospect, "company", ""), getattr(prospect, "first_name", ""),
+    company = getattr(prospect, "company", "")
+    return [n for n in (company, display_company(company), getattr(prospect, "first_name", ""),
                         getattr(prospect, "last_name", ""), getattr(prospect, "title", "")) if n]
 
 
@@ -520,11 +522,18 @@ class Writer:
     async def _write_personal_email(self, prospect) -> dict | None:
         """One grounded draft for one person. Facts in, one email out."""
         rules = getattr(self, "email_rules", "")
+        company = None
+        if prospect.company_id:
+            try:
+                company = await self.state.get_company(prospect.company_id)
+            except Exception:
+                company = None
+        name = business_name(prospect.company, company.description if company else "")
         inbox_rule = ""
         if prospect.is_company_inbox:
             facts = [
                 f"- Name: unknown (the company's general inbox, {prospect.email})",
-                f"- Company: {prospect.company}",
+                f"- Company: {name}",
             ]
             greet = ("greet them as the OPERATOR'S EMAIL RULES say." if rules else
                      "open with 'Hi there' or\n  address the company's team.")
@@ -535,17 +544,11 @@ class Writer:
             facts = [
                 f"- Name: {prospect.full_name()}",
                 f"- Title: {prospect.title}",
-                f"- Company: {prospect.company}",
+                f"- Company: {name}",
             ]
         if prospect.industry:
             facts.append(f"- Industry: {prospect.industry}")
 
-        company = None
-        if prospect.company_id:
-            try:
-                company = await self.state.get_company(prospect.company_id)
-            except Exception:
-                company = None
         if company:
             if company.location:
                 facts.append(f"- Location: {company.location}")
@@ -610,6 +613,8 @@ Requirements:
 {shape}
 {footer_rule(self.config, rules)}
 {strict}{inbox_rule}
+- Call the business "{name}" wherever you name it, subject included, written
+  exactly like that (its capitals too), never another form of its name.
 
 Return ONLY JSON: {{"subject": "...", "body": "..."}}"""
 
@@ -623,7 +628,8 @@ Return ONLY JSON: {{"subject": "...", "body": "..."}}"""
         body = str(result.get("body") or "").strip()
         if not subject or not body:
             return None
-        return {"subject": subject[:120], "body": body[:2000]}
+        return {"subject": subject[:120], "body": body[:2000],
+                "name": name, "listed": prospect.company or ""}
 
     async def _write_sequence(self, prospects: list) -> list[EmailStep]:
         """Ask the brain to write a 3-email sequence."""
@@ -759,9 +765,15 @@ Return ONLY a JSON array (no markdown fences, no commentary):
 
         def finish(d: dict) -> dict:
             body = tidy(str(d.get("body") or ""))
+            subject = tidy(str(d.get("subject") or ""))
+            if d.get("name"):
+                # One name for the business, in its own capitals, even where
+                # the subject's other words are lowercase.
+                body = use_name(body, d["name"], d.get("listed", ""))
+                subject = use_name(subject, d["name"], d.get("listed", ""))
             if shape:
                 body = with_sign_off(body, self.config.persona.name)
-            return {**d, "subject": tidy(str(d.get("subject") or "")), "body": body}
+            return {**d, "subject": subject, "body": body}
 
         avoid = getattr(getattr(self.config, "writer", None), "avoid_words", None) or ()
 

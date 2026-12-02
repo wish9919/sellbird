@@ -345,3 +345,28 @@ async def test_the_listing_rating_reaches_the_first_email(state):
     brain = RecordingBrain({"subject": "hi", "body": "Hi"})
     await writer(brain, state, RULES)._write_personal_email(await state.get_prospect(pid))
     assert "5.0 stars from 41 reviews" in brain.prompts[0]
+
+
+# ── One name for the business ──
+
+
+@pytest.mark.asyncio
+async def test_the_first_email_uses_one_name_in_its_own_capitals(state):
+    from sellbird.models.company import Company
+    said = ("Acme Car Detailing offers mobile detailing. On its homepage: "
+            "Detailing by Acme Car Detailing")
+    cid = await state.add_company(Company(name="Acme Mobile Car Detailing", domain="acme.test",
+                                          description=said))
+    pid = await state.add_prospect(Prospect(
+        first_name="Ana", last_name="Doe", title="Owner", company="Acme Mobile Car Detailing",
+        company_id=cid, email="ana@acme.test", email_status="verified"))
+    brain = RecordingBrain({"subject": "deposits for acme mobile car detailing",
+                            "body": "Hi Ana,\n\nAcme Mobile Car Detailing takes calls.\n\nDel"})
+    w = writer(brain, state, RULES)
+    draft = await w._write_personal_email(await state.get_prospect(pid))
+
+    assert "- Company: Acme Car Detailing" in brain.prompts[0]
+    assert 'Call the business "Acme Car Detailing" wherever you name it' in brain.prompts[0]
+    kept = await w._keep_to_rules(draft, step=1, names=["Acme Mobile Car Detailing"])
+    assert kept["subject"] == "deposits for Acme Car Detailing"
+    assert "Acme Car Detailing takes calls" in kept["body"]

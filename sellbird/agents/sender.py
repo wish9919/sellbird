@@ -18,6 +18,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from sellbird.brain import Brain
+from sellbird.business_name import business_name, display_company  # noqa: F401  (re-exported)
 from sellbird.config import (
     SellbirdConfig, EnvConfig, cold_daily_cap, compliance_footer_lines, compliance_notice,
     outgoing_footer,
@@ -48,25 +49,6 @@ MIN_FOLLOW_UP_GAP = timedelta(days=1)
 
 logger = logging.getLogger("sellbird.sender")
 
-# A map listing's title often carries a tagline after the name: "Acme Tint |
-# Ceramic Coating Experts", "Acme Detailing - Premium Car Care in Springfield".
-_LISTING_SEPARATOR = re.compile(r"\s+(\||-|–|—)\s+")
-
-
-def display_company(name: str) -> str:
-    """The business's own name, without a listing title's tagline: what
-    {{company}} renders as, so "Hi {{company}} team" doesn't read like a
-    search result. It stops at a " | ", or at a dash followed by three or
-    more words; "Smith - Jones Plumbing" stays whole."""
-    name = " ".join((name or "").split())
-    parts = _LISTING_SEPARATOR.split(name)   # name, separator, name, separator, ...
-    short = parts[0]
-    for i in range(1, len(parts) - 1, 2):
-        separator, segment = parts[i], parts[i + 1]
-        if separator == "|" or len(segment.split()) >= 3:
-            break
-        short += f" {separator} {segment}"
-    return short if len(short) >= 3 else name
 
 # Max sends drained per heartbeat cycle — spreads volume through the day
 # instead of bursting the daily cap in one minute.
@@ -642,13 +624,17 @@ class Sender:
         return await load_inboxes(self.state, self.config, self.env, self.provider,
                                   secrets=self.secrets, cache=self._inbox_providers)
 
-    def _render(self, text: str, prospect) -> str:
-        """Fill merge variables. The pre-send gate rejects any leftovers."""
+    def _render(self, text: str, prospect, company: str = "") -> str:
+        """Fill merge variables. The pre-send gate rejects any leftovers.
+
+        ``company``: the business's name as the first email called it
+        (sellbird.business_name); without one, the listing title less its
+        tagline."""
         replacements = {
             # A company inbox has no name; "there" keeps "Hi {{first_name}}," readable.
             "first_name": prospect.first_name or ("there" if prospect.is_company_inbox else ""),
             "last_name": prospect.last_name,
-            "company": display_company(prospect.company),
+            "company": company or display_company(prospect.company),
             "title": prospect.title,
             "personalization": prospect.personalization_notes,
         }
@@ -662,6 +648,18 @@ class Sender:
             text = text.replace("{{" + key + "}}", value or "")
             text = text.replace("{{ " + key + " }}", value or "")
         return text.strip()
+
+    async def _business_name(self, prospect) -> str:
+        """What the emails call this prospect's business: the same name the
+        Writer's first email used (sellbird.business_name)."""
+        said = ""
+        if getattr(prospect, "company_id", ""):
+            try:
+                company = await self.state.get_company(prospect.company_id)
+                said = (company.description or "") if company else ""
+            except Exception:
+                said = ""
+        return business_name(prospect.company, said)
 
     async def _stage_campaign_native(self, campaign):
         """Render + schedule a draft campaign's emails into the outbox."""
@@ -705,6 +703,7 @@ class Sender:
                 answered += 1     # their company already answered
                 continue
             seen_emails.add(email)
+            name = await self._business_name(prospect)
 
             # With a send window, each email is planned for the recipient's
             # office hours; follow-ups keep their delay, then move into it.
@@ -723,8 +722,8 @@ class Sender:
                     campaign_id=campaign.id,
                     step=step.step,
                     to_email=email,
-                    subject=self._render(step.subject, prospect),
-                    body=self._render(step.body, prospect),
+                    subject=self._render(step.subject, prospect, name),
+                    body=self._render(step.body, prospect, name),
                     send_at=send_at.isoformat(),
                     status=initial_status,
                     provider=self.provider.name,
