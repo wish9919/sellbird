@@ -309,7 +309,7 @@ class MicrosoftProvider(MailProvider):
                     draft = None
             if draft is None:
                 draft = await self._request("POST", "/me/messages", json=content)
-            if sig:
+            if sig and sig.data:
                 await self._request("POST", f"/me/messages/{draft['id']}/attachments", json={
                     "@odata.type": "#microsoft.graph.fileAttachment",
                     "name": sig.filename,

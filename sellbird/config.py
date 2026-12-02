@@ -229,10 +229,11 @@ def operator_timezone(config) -> str:
 
 
 class SignatureConfig(BaseModel):
-    """A logo under every email (see sellbird/integrations/signature.py).
+    """A logo or signature card under every email (see
+    sellbird/integrations/signature.py).
 
-    Empty ``logo``: no signature, and email goes out as plain text, as
-    before. Gmail, Microsoft and SMTP only.
+    Empty ``logo`` and ``html_file``: no signature, and email goes out as
+    plain text, as before. Gmail, Microsoft and SMTP only.
     """
 
     logo: str = ""            # PNG, JPEG or GIF; relative to the project folder, or absolute
@@ -248,8 +249,14 @@ class SignatureConfig(BaseModel):
     # The signature card's accent colour (#rrggbb): the bar beside it and its
     # links. Empty: a neutral dark grey.
     color: str = ""
+    # Your own signature card as an HTML fragment (tables and inline styles,
+    # images on https://), set under the message in the HTML part instead of
+    # the logo card. ``lines`` stay the plain-text signature. Put {{footer}}
+    # where the postal address and opt-out line go; without it they go under
+    # the card. When set, it replaces ``logo``, which isn't attached.
+    html_file: str = ""
 
-    @field_validator("logo", "alt", "link", mode="before")
+    @field_validator("logo", "alt", "link", "html_file", mode="before")
     @classmethod
     def _blank_is_empty(cls, v):
         return "" if v is None else str(v).strip()

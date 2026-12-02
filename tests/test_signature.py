@@ -355,3 +355,119 @@ def test_signature_colour_must_be_hex():
     with pytest.raises(ValidationError):
         SignatureConfig(color="purple")
     assert SignatureConfig(color=" #ABCDEF ").color == "#abcdef"
+
+
+# ── Your own signature card (signature.html_file) ──
+
+CARD = ('<table role="presentation" width="480" style="width:480px;background-color:#101010">'
+        '<tr><td><img src="https://acme.example/sam.jpg" width="80" height="80" alt="Sam">'
+        '</td><td style="color:#ffffff">Sam Tester<br><a href="https://acme.example" '
+        'style="color:#ffffff">acme.example</a></td></tr></table>'
+        '{{footer}}<p style="font-size:12px;color:#888888">Acme Ltd, company no. 000</p>')
+CARD_LINES = ["Sam Tester", "Founder, Acme", "acme.example"]
+
+
+@pytest.fixture
+def card(tmp_path):
+    path = tmp_path / "card.html"
+    path.write_text(CARD, encoding="utf-8")
+    return path
+
+
+def signed(body: str) -> str:
+    return body + "\n\n" + "\n".join(CARD_LINES) + "\n\nNot interested? Just let me know."
+
+
+def test_a_card_is_loaded_and_attaches_nothing(card, logo):
+    sig = load_signature(config(html_file=str(card), logo=str(logo), lines=CARD_LINES))
+    assert sig.card_html == CARD
+    assert sig.data == b"" and sig.content_id == ""   # the logo is left out
+    assert signature_problem(config(html_file=str(card))) == ""
+
+
+def test_the_card_sits_under_a_personal_email_with_the_footer_where_it_says(card):
+    sig = load_signature(config(html_file=str(card), lines=CARD_LINES))
+    out = render_html(signed("Hi Sam's team,\n\nA short <note>.\n\nSam"), sig)
+
+    assert "&lt;note&gt;" in out and "<note>" not in out
+    assert "font-size:15px;line-height:1.5" in out
+    assert out.count('<p style="margin:0 0 15px 0">') == 3
+    # message, card, opt-out, then the line the card keeps under it
+    assert (out.index("A short") < out.index('src="https://acme.example/sam.jpg"')
+            < out.index("Not interested?") < out.index("Acme Ltd, company no. 000"))
+    assert "{{footer}}" not in out
+    assert "Founder, Acme" not in out   # the text lines are the plain-text signature only
+
+
+def test_without_a_footer_slot_the_footer_goes_under_the_card(tmp_path):
+    path = tmp_path / "card.html"
+    path.write_text(CARD.replace("{{footer}}", ""), encoding="utf-8")
+    out = render_html(signed("Hi.\n\nSam"), load_signature(config(html_file=str(path), lines=CARD_LINES)))
+    assert out.index("Acme Ltd, company no. 000") < out.index("Not interested?")
+
+
+def test_a_reply_gets_the_card_and_no_footer(card):
+    sig = load_signature(config(html_file=str(card), lines=CARD_LINES))
+    out = render_html("Tuesday at 10 works.\n\nSam", sig)
+    assert out.index("Tuesday at 10") < out.index("sam.jpg")
+    assert "{{footer}}" not in out and "Not interested?" not in out
+
+
+def test_a_card_email_is_plain_text_plus_html_and_nothing_else(card):
+    msg = EmailMessage()
+    set_body(msg, signed("Hi.\n\nSam"), load_signature(config(html_file=str(card), lines=CARD_LINES)))
+    parsed = email.message_from_bytes(msg.as_bytes(), policy=email.policy.default)
+
+    assert parsed.get_content_type() == "multipart/alternative"
+    plain, html_part = parsed.get_payload()
+    assert plain.get_content_type() == "text/plain" and "Founder, Acme" in plain.get_content()
+    assert html_part.get_content_type() == "text/html" and "sam.jpg" in html_part.get_content()
+
+
+@pytest.mark.parametrize("content,why", [
+    (None, "not found"),
+    ("", "is empty"),
+    ("<table><tr><td>Sam</td></tr></table><script>x()</script>", "<script"),
+    ('<img src="https://acme.example/a.png" onerror="x()">', "onerror"),
+    ('<a href="javascript:x()">Sam</a>', "javascript:"),
+    ('<style>td{color:red}</style><table></table>', "<style"),
+    ('<td style="color:var(--ink)">Sam</td>', "CSS variables"),
+    ('<img src="http://acme.example/a.png">', "https://"),
+    ('<img src="cid:logo">', "https://"),
+    ("{{footer}}<p>a</p>{{footer}}", "more than once"),
+    ("x" * 40_001, "keep it under"),
+])
+def test_an_unusable_card_is_refused(tmp_path, content, why):
+    path = tmp_path / "card.html"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    with pytest.raises(SignatureError, match=why if why != "<script" else "script"):
+        load_signature(config(html_file=str(path)))
+    assert signature_problem(config(html_file=str(path)))
+
+
+def test_a_card_that_isnt_text_is_refused(tmp_path):
+    path = tmp_path / "card.html"
+    path.write_bytes(b"\xff\xfe\x00<table>")
+    assert "UTF-8" in signature_problem(config(html_file=str(path)))
+
+
+@pytest.mark.asyncio
+async def test_smtp_sends_a_card_email_without_attachments(card, monkeypatch):
+    from sellbird.integrations import smtp_mail
+    sent = []
+
+    async def fake_send(msg, **kwargs):
+        sent.append(msg)
+    monkeypatch.setattr(smtp_mail.aiosmtplib, "send", fake_send)
+    cfg = config(html_file=str(card), lines=CARD_LINES)
+    cfg.persona = SimpleNamespace(name="Sam", email="sam@sender.example", company="Acme")
+    env = SimpleNamespace(smtp_host="smtp.sender.example", smtp_port=587,
+                          smtp_username="sam@sender.example", smtp_password="x")
+
+    result = await smtp_mail.SmtpImapProvider(cfg, env).send_email(
+        "jane@acme.example", "hi", signed("Hi Jane.\n\nSam"))
+
+    assert result.ok
+    assert [p.get_content_type() for p in sent[0].walk()] == [
+        "multipart/alternative", "text/plain", "text/html"]

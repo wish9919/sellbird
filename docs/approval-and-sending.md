@@ -39,6 +39,8 @@ channels:
 
 **A text signature.** `lines` puts your own lines (full name, role, company, phone, website; up to 8) under every cold email, after the first-name sign-off Sellbird writes and above the postal address and opt-out line. Like those, it's added when the email sends, so changing it applies to email already waiting in the Outbox, and the Outbox shows it under each draft. Numbers and web addresses in it count as yours, so the pre-send check doesn't hold an email for them. It works with or without a logo. With a logo too, the HTML version sets the signature as a card: the logo beside your lines, with a thin accent bar between them (`color`, a hex colour such as `#4e1bbd`, also colours the web address), and the postal address and opt-out line in small grey text underneath. The Outbox then shows each draft as it will arrive.
 
+**Your own signature card.** `html_file` points at an HTML fragment you designed (a path relative to the Sellbird folder, or absolute), and the HTML version sets it under the message instead of the logo card, while `lines` stay the plain-text signature. Build it like any email signature: tables and inline styles, colours written out (no CSS variables), images on `https://` addresses you host, no scripts, forms or `<style>` blocks, under 40 KB. Put `{{footer}}` where the postal address and opt-out line should go (small and grey); without it they go under the card. Nothing is attached: the images load from where they're hosted, and a `logo` set alongside is left out. If the file goes missing or breaks those rules, approved email waits in the Outbox and the log says why.
+
 ### Approval or autopilot
 
 Sellbird has two sending modes. The dashboard shows which one you're in at the

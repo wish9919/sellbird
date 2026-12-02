@@ -183,3 +183,23 @@ def test_outbox_preview_is_the_html_as_sent(client, env, tmp_path, monkeypatch):
     assert client.get("/api/outbox/nope/preview").status_code == 404
     cfg.channels.email.signature = SignatureConfig()
     assert client.get("/api/outbox/x1/preview").json() == {"html": ""}
+
+
+def test_outbox_preview_shows_a_signature_card(client, env, tmp_path, monkeypatch):
+    from sellbird.config import ComplianceConfig, SignatureConfig
+    card = tmp_path / "card.html"
+    card.write_text('<table><tr><td><img src="https://acme.example/sam.jpg">Sam Tester</td></tr>'
+                    '</table>{{footer}}', encoding="utf-8")
+    cfg = SimpleNamespace(
+        persona=SimpleNamespace(company="Acme"),
+        channels=SimpleNamespace(email=SimpleNamespace(signature=SignatureConfig(
+            html_file=str(card), lines=["Sam Tester", "acme.example"]))),
+        compliance=ComplianceConfig(opt_out_line="Not interested? Just say so."))
+    monkeypatch.setattr(sellbird_config, "load_config", lambda *a, **k: cfg)
+    with sqlite3.connect(dash.DB_PATH) as c:
+        c.execute("INSERT INTO outbox (id, prospect_id, to_email, subject, body, send_at, status, kind, step) "
+                  "VALUES ('x2', 'p1', 'nora@acme.example', 'hi', 'Hi Nora,\n\nA note.\n\nSam', "
+                  "'2026-01-01', 'pending_review', 'sequence', 1)")
+    html = client.get("/api/outbox/x2/preview").json()["html"]
+    assert html.index("A note.") < html.index("sam.jpg") < html.index("Not interested?")
+    assert client.get("/api/outbox").json()["branded"] is True

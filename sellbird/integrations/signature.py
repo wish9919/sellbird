@@ -1,4 +1,4 @@
-"""A logo under every email the native providers send.
+"""A logo or signature card under every email the native providers send.
 
 Off by default: email goes out as plain text. With
 ``channels.email.signature.logo`` set, Gmail, Microsoft 365 and SMTP send
@@ -6,13 +6,20 @@ each email as HTML, with the logo embedded in the message itself (an inline
 ``cid:`` image), so it shows without the recipient allowing remote images.
 Gmail and SMTP also carry the same plain text as the HTML's alternative.
 
+``channels.email.signature.html_file`` sets your own signature card instead:
+an HTML fragment (tables and inline styles, images on https://) placed under
+the message in the HTML part, with the text signature lines left for the
+plain-text part. Nothing is attached; its images load from where you host
+them. ``{{footer}}`` in the card marks where the postal address and opt-out
+line go.
+
 The words are the ones Sellbird wrote, unchanged: the HTML is that text,
 escaped, with its paragraphs and line breaks kept and its web addresses made
 clickable. The pre-send gate checks that text, so the only link the HTML adds
 is the logo's own ``link``, which you set.
 
-A logo that's missing, too big or not an image never lets an email go out
-without it: the sender holds the outbox (``signature_problem``) and the
+A logo or card that's missing, too big or unusable never lets an email go
+out without it: the sender holds the outbox (``signature_problem``) and the
 providers refuse to send (``SignatureError``).
 """
 
@@ -28,6 +35,16 @@ from sellbird.paths import PROJECT_ROOT
 # Bigger images hurt deliverability, and a logo never needs more.
 MAX_LOGO_BYTES = 100_000
 MAX_LOGO_PIXELS = 20_000
+# Gmail clips a message over about 100 KB; a signature card is a few KB.
+MAX_CARD_BYTES = 40_000
+# Where a signature card puts the postal address and opt-out line.
+FOOTER_SLOT = "{{footer}}"
+# What a card may not carry: mail apps strip or block all of it, and none of
+# it belongs in a signature.
+_UNSAFE_CARD = re.compile(
+    r"<\s*(?:script|iframe|object|embed|form|input|button|meta|link|base|style|html|head|body)\b"
+    r"|javascript:|\son[a-z]+\s*=", re.IGNORECASE)
+_IMG_SRC = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']?([^\"'\s>]+)", re.IGNORECASE)
 
 _URL = re.compile(r"https?://[!#-;=?-~]+")   # printable ASCII except space, " < >
 _URL_TRAILING = ".,;:!?)]}'"
@@ -50,6 +67,7 @@ class Signature:
     direction: str        # rtl, ltr or auto
     lines: tuple = ()     # the text signature (channels.email.signature.lines)
     color: str = ""       # the card's accent colour
+    card_html: str = ""   # your own card (channels.email.signature.html_file)
 
 
 def _settings(config):
@@ -62,8 +80,20 @@ def load_signature(config) -> Signature | None:
     SignatureError when there is one but its logo can't be used."""
     settings = _settings(config)
     logo = (getattr(settings, "logo", "") or "").strip()
-    if not logo:
+    card_file = (getattr(settings, "html_file", "") or "").strip()
+    if not logo and not card_file:
         return None
+    company = getattr(getattr(config, "persona", None), "company", "") or ""
+    common = dict(
+        alt=(getattr(settings, "alt", "") or company or "logo").strip(),
+        link=(getattr(settings, "link", "") or "").strip(),
+        direction=(getattr(settings, "direction", "") or "auto").strip().lower(),
+        lines=tuple(str(x) for x in (getattr(settings, "lines", None) or []) if str(x).strip()),
+        color=(getattr(settings, "color", "") or "").strip(),
+    )
+    if card_file:
+        return Signature(data=b"", mime="", filename="", content_id="", width=0, height=0,
+                         card_html=_read_card(card_file), **common)
     try:
         path = Path(logo).expanduser()
         if not path.is_absolute():
@@ -88,7 +118,6 @@ def load_signature(config) -> Signature | None:
     if not size_px or not all(0 < n <= MAX_LOGO_PIXELS for n in size_px):
         raise SignatureError(f"logo {path.name} is a damaged image")
     height = round(width * size_px[1] / size_px[0])
-    company = getattr(getattr(config, "persona", None), "company", "") or ""
     return Signature(
         data=data,
         mime=mime,
@@ -96,12 +125,48 @@ def load_signature(config) -> Signature | None:
         content_id=f"logo-{hashlib.sha256(data).hexdigest()[:16]}",
         width=width,
         height=height,
-        alt=(getattr(settings, "alt", "") or company or "logo").strip(),
-        link=(getattr(settings, "link", "") or "").strip(),
-        direction=(getattr(settings, "direction", "") or "auto").strip().lower(),
-        lines=tuple(str(x) for x in (getattr(settings, "lines", None) or []) if str(x).strip()),
-        color=(getattr(settings, "color", "") or "").strip(),
+        **common,
     )
+
+
+def _read_card(raw: str) -> str:
+    """The signature card's HTML, or SignatureError when it can't be used."""
+    name = Path(raw).name or raw
+    try:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        size = path.stat().st_size
+        if size > MAX_CARD_BYTES:
+            raise SignatureError(
+                f"signature card {name} is {size // 1000} KB; keep it under "
+                f"{MAX_CARD_BYTES // 1000} KB")
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        raise SignatureError(f"signature card not found: {raw}") from None
+    except UnicodeDecodeError:
+        raise SignatureError(f"signature card {name} isn't UTF-8 text") from None
+    except (OSError, RuntimeError, ValueError) as e:   # ~nouser, a NUL in the path
+        raise SignatureError(f"signature card can't be read: {raw} ({e})") from None
+    text = text.strip()
+    if not text:
+        raise SignatureError(f"signature card {name} is empty")
+    bad = _UNSAFE_CARD.search(text)
+    if bad:
+        raise SignatureError(
+            f"signature card {name} has {bad.group(0).strip()!r}; a card is tables, "
+            "inline styles, links and images only")
+    if "var(--" in text:
+        raise SignatureError(
+            f"signature card {name} uses CSS variables, which mail apps drop; "
+            "write the colours out")
+    for src in _IMG_SRC.findall(text):
+        if not src.lower().startswith("https://"):
+            raise SignatureError(
+                f"signature card {name}: image {src[:60]} must load from an https:// address")
+    if text.count(FOOTER_SLOT) > 1:
+        raise SignatureError(f"signature card {name} has {FOOTER_SLOT} more than once")
+    return text
 
 
 def signature_problem(config) -> str:
@@ -179,8 +244,33 @@ def _branded(body: str, sig: Signature, direction: str) -> str | None:
         '<meta name="viewport" content="width=device-width,initial-scale=1"></head>'
         '<body style="margin:0;padding:0">\n'
         f'<div {direction}>\n'
-        f'<div style="max-width:560px;font-family:{FONT};font-size:15px;line-height:1.6;color:#1a1a1a">\n'
+        f'<div style="max-width:560px;font-family:{FONT};font-size:15px;line-height:1.5;color:#1a1a1a">\n'
         f"{text}\n{_card(sig)}\n{footer}\n"
+        "</div>\n</div>\n</body></html>\n"
+    )
+
+
+def _with_card(body: str, sig: Signature, direction: str) -> str:
+    """The email with your own signature card (signature.html_file): the
+    message as a personal email, the card under it, and the postal address
+    and opt-out line small and grey where the card puts {{footer}}."""
+    split = _split_signature(body, sig.lines) if sig.lines else None
+    message, after = split if split else (body.replace("\r\n", "\n"), "")
+    paragraphs = [p for p in re.split(r"\n[ \t]*\n", message.strip()) if p.strip()]
+    text = "\n".join(f'<p style="margin:0 0 15px 0">{_paragraph(p)}</p>' for p in paragraphs)
+    footer = ("" if not after else
+              f'<p style="margin:14px 0 0 0;font-family:{FONT};font-size:12px;line-height:1.5;'
+              f'color:#888888">{_paragraph(after)}</p>')
+    card = sig.card_html
+    card = card.replace(FOOTER_SLOT, footer) if FOOTER_SLOT in card else card + footer
+    return (
+        '<!DOCTYPE html>\n<html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+        '<body style="margin:0;padding:0">\n'
+        f'<div {direction}>\n'
+        f'<div style="max-width:560px;font-family:{FONT};font-size:15px;line-height:1.5;color:#1a1a1a">\n'
+        f"{text}\n"
+        f'<div style="margin-top:22px">\n{card}\n</div>\n'
         "</div>\n</div>\n</body></html>\n"
     )
 
@@ -188,7 +278,8 @@ def _branded(body: str, sig: Signature, direction: str) -> str | None:
 def render_html(body: str, sig: Signature) -> str:
     """The email as HTML: Sellbird's text, then the logo. With signature
     lines, the logo and lines form a signature card, and the opt-out and
-    address lines under it are set small."""
+    address lines under it are set small. With your own card
+    (signature.html_file), that card instead."""
     paragraphs = [p for p in re.split(r"\n[ \t]*\n", body.replace("\r\n", "\n").strip()) if p.strip()]
     text = "\n".join(
         f'<p style="margin:0 0 1em 0">{_paragraph(p)}</p>' for p in paragraphs
@@ -207,6 +298,8 @@ def render_html(body: str, sig: Signature) -> str:
         # Outlook's desktop renderer ignores dir="auto" and reads the style.
         align = "right" if sig.direction == "rtl" else "left"
         direction = f'dir="{sig.direction}" style="direction:{sig.direction};text-align:{align}"'
+    if sig.card_html:
+        return _with_card(body, sig, direction)
     if sig.lines:
         branded = _branded(body, sig, direction)
         if branded:
@@ -214,7 +307,7 @@ def render_html(body: str, sig: Signature) -> str:
     return (
         '<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>\n'
         f'<div {direction}>\n'
-        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">\n'
+        f'<div style="font-family:{FONT};font-size:15px;line-height:1.5">\n'
         f"{text}\n"
         f'<div style="margin-top:1.5em">{img}</div>\n'
         "</div>\n</div>\n</body></html>\n"
@@ -223,11 +316,14 @@ def render_html(body: str, sig: Signature) -> str:
 
 def set_body(msg: EmailMessage, body: str, sig: Signature | None):
     """Plain text alone, or with a signature: plain text plus an HTML
-    alternative that carries the logo as an inline image."""
+    alternative that carries the logo as an inline image (a signature card
+    attaches nothing: its images load from where they're hosted)."""
     msg.set_content(body)
     if sig is None:
         return
     msg.add_alternative(render_html(body, sig), subtype="html")
+    if not sig.data:
+        return
     maintype, subtype = sig.mime.split("/")
     msg.get_payload()[-1].add_related(
         sig.data, maintype=maintype, subtype=subtype,

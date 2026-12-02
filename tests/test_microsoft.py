@@ -653,3 +653,28 @@ async def test_bad_later_page_holds_sends_and_handles_nothing(graph, tmp_path, o
     assert not await state.is_reply_processed("m3")
     assert (await state.get_prospect(pid)).status == "contacted"
     assert len(await state.get_outbox(status="approved")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_signature_card_sends_html_with_no_attachment(graph, tmp_path):
+    from types import SimpleNamespace
+    from sellbird.config import SignatureConfig
+    card = tmp_path / "card.html"
+    card.write_text('<table><tr><td>Sam Tester</td></tr></table>{{footer}}', encoding="utf-8")
+    cfg = SimpleNamespace(
+        persona=SimpleNamespace(email="owner@sender.example", company="Acme"),
+        channels=SimpleNamespace(email=SimpleNamespace(
+            signature=SignatureConfig(html_file=str(card), lines=["Sam Tester"]))))
+    provider = MicrosoftProvider(config=cfg, env=Env(), transport=httpx.MockTransport(graph))
+
+    result = await provider.send_email("jane@acme.com", "booking", "Hi Jane.\n\nSam Tester")
+
+    assert result.ok
+    assert graph.calls() == [
+        ("GET", "/v1.0/me"),
+        ("POST", "/v1.0/me/messages"),
+        ("POST", "/v1.0/me/messages/draft1/send"),
+    ]
+    draft = json.loads(next(r.content for r in graph.requests if r.url.host == "graph.microsoft.com"
+                            and r.method == "POST" and r.content))
+    assert draft["body"]["contentType"] == "HTML" and "Sam Tester</td>" in draft["body"]["content"]

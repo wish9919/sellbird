@@ -1298,8 +1298,8 @@ async def _with_context(items: list[dict]) -> list[dict]:
 @app.get("/api/outbox/{item_id}/preview")
 async def outbox_preview(item_id: str):
     """An Outbox email as the recipient will see it: the HTML with the logo
-    and signature card, when a logo is set. ``html`` is "" for plain-text
-    email (no logo), and the dashboard shows the text instead."""
+    and signature card, when a logo or card is set. ``html`` is "" for
+    plain-text email (no signature), and the dashboard shows the text instead."""
     import base64
 
     from sellbird.config import load_config, outgoing_footer
@@ -1321,8 +1321,10 @@ async def outbox_preview(item_id: str):
     footer = outgoing_footer(config)
     if item.get("kind") == "sequence" and footer and not body.rstrip().endswith(footer):
         body = body.rstrip() + "\n\n" + footer   # as the Sender will send it
-    out = render_html(body, sig).replace(
-        f"cid:{sig.content_id}", f"data:{sig.mime};base64," + base64.b64encode(sig.data).decode())
+    out = render_html(body, sig)
+    if sig.data:
+        out = out.replace(f"cid:{sig.content_id}",
+                          f"data:{sig.mime};base64," + base64.b64encode(sig.data).decode())
     return {"html": out}
 
 
@@ -1551,7 +1553,8 @@ def _send_as() -> str:
 
 
 def _branded_email() -> bool:
-    """True when email goes out as HTML with a logo (channels.email.signature.logo)."""
+    """True when email goes out as HTML with a logo or signature card
+    (channels.email.signature.logo or .html_file)."""
     try:
         from sellbird.config import load_config
         from sellbird.integrations.signature import load_signature
