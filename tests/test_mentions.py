@@ -249,3 +249,46 @@ async def test_the_mcp_tools_reach_the_mention_routes():
     await server.call_tool("mention_to_lead", {"mention_id": "m1"})
     assert calls[0] == ("POST", "/api/mentions/m1", {"reply": "Hello"})
     assert calls[1][:2] == ("POST", "/api/mentions/m1/lead")
+
+
+@pytest.mark.asyncio
+async def test_web_search_through_dataforseo(state):
+    """DataForSEO login and password run the web search: Google, from the
+    country you set, for the last week, and it spends credits."""
+    await mentions.add_watch(state, "Example Roofing")
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        assert request.url.host == "api.dataforseo.com"
+        assert request.url.path == "/v3/serp/google/organic/live/advanced"
+        assert request.headers["authorization"].startswith("Basic ")
+        return httpx.Response(200, json={"tasks": [{"status_code": 20000, "result": [{"items": [
+            {"type": "organic", "url": "https://forum.example/t/roofers", "title": "Who uses Example Roofing?",
+             "description": "Asking for a friend.", "timestamp": "2026-11-30 09:00:00 +00:00"},
+            {"type": "people_also_ask", "title": "not a result"},
+        ]}]}]})
+    env = {"DATAFORSEO_LOGIN": "login", "DATAFORSEO_PASSWORD": "pw"}
+    assert mentions.source_ready("web", env) and mentions.spends_credits("web", env)
+    cfg = _cfg(sources=["web"], web_location_code=2036)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    # Your agent can't spend credits; you can.
+    held = await mentions.check(state, cfg, env=env, client=client, pause=_nothing, allow_paid=False)
+    assert held["by_source"] == {} and not seen
+    report = await mentions.check(state, cfg, env=env, client=client, pause=_nothing)
+    assert report["by_source"] == {"web": 1}
+    import json
+    task = json.loads(seen[0].content)[0]
+    assert task["keyword"] == '"Example Roofing"' and task["location_code"] == 2036
+    assert task["search_param"] == "&tbs=qdr:w"
+    found = (await state.get_mentions())[0]
+    assert found["url"] == "https://forum.example/t/roofers" and found["author"] == "forum.example"
+
+
+@pytest.mark.asyncio
+async def test_serper_is_still_used_first_when_both_are_set(state):
+    await mentions.add_watch(state, "Example Roofing")
+    calls = []
+    env = {"SERPER_API_KEY": "k", "DATAFORSEO_LOGIN": "login", "DATAFORSEO_PASSWORD": "pw"}
+    await mentions.check(state, _cfg(sources=["web"]), env=env, client=_web(calls), pause=_nothing)
+    assert [c.url.host for c in calls] == ["google.serper.dev"]

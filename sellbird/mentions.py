@@ -71,8 +71,9 @@ SOURCES = {
                "cost": "Free with your own Reddit app"},
     "youtube": {"label": "YouTube", "needs": ["YOUTUBE_API_KEY"],
                 "cost": "Free with your own key (about 100 searches a day)"},
-    "web": {"label": "Web search", "needs": ["SERPER_API_KEY or TINYFISH_API_KEY"],
-            "cost": "Serper: one credit a search. TinyFish: free"},
+    "web": {"label": "Web search",
+            "needs": ["SERPER_API_KEY, DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD, or TINYFISH_API_KEY"],
+            "cost": "Serper: one credit a search. DataForSEO: about $0.002 a search. TinyFish: free"},
 }
 
 # Sources whose author is a person. For news and web search it is a site.
@@ -130,13 +131,20 @@ def source_ready(key: str, env=None) -> bool:
     if key == "youtube":
         return bool(_env(env, "YOUTUBE_API_KEY"))
     if key == "web":
-        return bool(_env(env, "SERPER_API_KEY") or _env(env, "TINYFISH_API_KEY"))
+        return bool(_env(env, "SERPER_API_KEY") or _dataforseo(env) or _env(env, "TINYFISH_API_KEY"))
     return key in SOURCES
 
 
+def _dataforseo(env) -> tuple[str, str] | None:
+    """The DataForSEO login and password, when both are set."""
+    login, password = _env(env, "DATAFORSEO_LOGIN"), _env(env, "DATAFORSEO_PASSWORD")
+    return (login, password) if login and password else None
+
+
 def spends_credits(key: str, env=None) -> bool:
-    """Only a web search through Serper is paid for per search."""
-    return key == "web" and bool(_env(env, "SERPER_API_KEY"))
+    """Only a web search through Serper or DataForSEO is paid for per search
+    (TinyFish is free, and it's only used when neither is set)."""
+    return key == "web" and bool(_env(env, "SERPER_API_KEY") or _dataforseo(env))
 
 
 def sources_status(config, env=None) -> list[dict]:
@@ -241,9 +249,31 @@ async def _youtube(client, term, since, limit, env) -> list[dict]:
     return found
 
 
-async def _web(client, term, since, limit, env) -> list[dict]:
+DATAFORSEO_DEFAULT_LOCATION = 2840   # the United States, DataForSEO's own default
+
+
+async def _web(client, term, since, limit, env, location_code: int = 0) -> list[dict]:
     serper, tinyfish = _env(env, "SERPER_API_KEY"), _env(env, "TINYFISH_API_KEY")
-    if serper:
+    dataforseo = _dataforseo(env)
+    if not serper and dataforseo:
+        days = (datetime.now(timezone.utc) - since).days
+        base = ("https://sandbox.dataforseo.com/v3" if _env(env, "DATAFORSEO_SANDBOX")
+                else "https://api.dataforseo.com/v3")
+        response = await client.post(
+            f"{base}/serp/google/organic/live/advanced",
+            json=[{"keyword": f'"{term}"', "depth": min(max(limit, 10), 20), "language_code": "en",
+                   "location_code": location_code or DATAFORSEO_DEFAULT_LOCATION,
+                   "search_param": "&tbs=" + ("qdr:d" if days <= 1 else "qdr:w" if days <= 7 else "qdr:m")}],
+            auth=dataforseo)
+        response.raise_for_status()
+        task = ((response.json() or {}).get("tasks") or [{}])[0] or {}
+        if int(task.get("status_code") or 0) >= 40000:
+            raise RuntimeError(f"DataForSEO: {task.get('status_message') or task.get('status_code')}")
+        items = [i for r in (task.get("result") or []) if isinstance(r, dict)
+                 for i in (r.get("items") or []) if isinstance(i, dict) and i.get("type") == "organic"]
+        rows = [(i.get("url"), i.get("title"), i.get("description"), i.get("timestamp") or "")
+                for i in items]
+    elif serper:
         days = (datetime.now(timezone.utc) - since).days
         response = await client.post(
             "https://google.serper.dev/search",
@@ -324,7 +354,10 @@ async def check(state, config, *, env=None, allow_paid: bool = True, client=None
                 if key == "news" and index:
                     await pause(NEWS_PAUSE_SECONDS)
                 try:
-                    rows = await _FETCHERS[key](client, watch["term"], since, settings.max_per_search, env)
+                    extra = ({"location_code": int(getattr(settings, "web_location_code", 0) or 0)}
+                             if key == "web" else {})
+                    rows = await _FETCHERS[key](client, watch["term"], since, settings.max_per_search, env,
+                                                **extra)
                     report["searches"] += 1
                 except Exception as e:
                     reason = f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) \

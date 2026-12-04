@@ -32,9 +32,9 @@ The whole phrase is searched for, so an exact name finds more than a long senten
 | **News** | Nothing | News articles, through the GDELT open news index | It matches the article text and returns only the headline, so results can look unrelated and come in any language. It allows about one request every several seconds and often refuses more; when it does, the remaining terms wait for the next check |
 | **Reddit** | Your own free Reddit app: `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | Posts, through Reddit's own API | Posts only, not comments |
 | **YouTube** | Your own free key: `YOUTUBE_API_KEY` | Videos whose title or description has the term | About 100 searches a day on the free quota |
-| **Web search** | `SERPER_API_KEY` (2,500 free searches, then paid credits) or `TINYFISH_API_KEY` (free) | Blogs, forums, review pages, and whatever a search engine has indexed from social sites | Only what the search engine shows. Not on by default |
+| **Web search** | `SERPER_API_KEY` (2,500 free searches, then paid credits), `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` (about $0.002 a search; set `mentions.web_location_code` for your country, e.g. 2036 for Australia), or `TINYFISH_API_KEY` (free) | Blogs, forums, review pages, and whatever a search engine has indexed from social sites | Only what the search engine shows. Not on by default |
 
-On by default: Hacker News, News, Reddit and YouTube. The last two are skipped until their keys are in `.env`. Web search is off until you add `web` to `mentions.sources`, because Serper searches are paid for with credits.
+On by default: Hacker News, News, Reddit and YouTube. The last two are skipped until their keys are in `.env`. Web search is off until you add `web` to `mentions.sources`, because Serper and DataForSEO searches are paid for with credits.
 
 **Two sources work with no account at all: Hacker News and News.** For most local businesses neither is where buyers talk, so expect little until you add a Reddit app or a search key. Both of those are free to start.
 

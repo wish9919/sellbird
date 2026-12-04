@@ -982,8 +982,8 @@ class MentionsConfig(BaseModel):
     never posts. Nothing runs until at least one term is being watched."""
     # Where to look. hackernews and news need no key. reddit and youtube use
     # your own free keys and are skipped without them. "web" (a web search
-    # through your Serper or TinyFish key) is left out until you add it,
-    # because Serper searches are paid for with credits.
+    # through your Serper, DataForSEO or TinyFish key) is left out until you
+    # add it, because Serper and DataForSEO searches are paid for with credits.
     sources: list[str] = ["hackernews", "news", "reddit", "youtube"]
     # How often the running engine checks. Each check is one search per
     # watched term per source.
@@ -992,6 +992,10 @@ class MentionsConfig(BaseModel):
     lookback_days: int = Field(default=7, ge=1, le=30)
     # The most results kept per term per source in one check.
     max_per_search: int = Field(default=10, ge=1, le=50)
+    # Web search through DataForSEO: the country to search from, as a
+    # DataForSEO location code (2036 Australia, 2826 United Kingdom,
+    # 2124 Canada). 0: the United States.
+    web_location_code: int = Field(default=0, ge=0)
 
 
 class WebhookConfig(BaseModel):
