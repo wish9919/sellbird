@@ -250,6 +250,8 @@ async def _youtube(client, term, since, limit, env) -> list[dict]:
 
 
 DATAFORSEO_DEFAULT_LOCATION = 2840   # the United States, DataForSEO's own default
+# A live Google search there often takes longer than the other sources allow.
+DATAFORSEO_TIMEOUT = 60.0
 
 
 async def _web(client, term, since, limit, env, location_code: int = 0) -> list[dict]:
@@ -264,7 +266,7 @@ async def _web(client, term, since, limit, env, location_code: int = 0) -> list[
             json=[{"keyword": f'"{term}"', "depth": min(max(limit, 10), 20), "language_code": "en",
                    "location_code": location_code or DATAFORSEO_DEFAULT_LOCATION,
                    "search_param": "&tbs=" + ("qdr:d" if days <= 1 else "qdr:w" if days <= 7 else "qdr:m")}],
-            auth=dataforseo)
+            auth=dataforseo, timeout=DATAFORSEO_TIMEOUT)
         response.raise_for_status()
         task = ((response.json() or {}).get("tasks") or [{}])[0] or {}
         if int(task.get("status_code") or 0) >= 40000:
