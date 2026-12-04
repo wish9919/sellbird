@@ -75,12 +75,18 @@ def _settings(config):
     return getattr(email, "signature", None)
 
 
-def load_signature(config) -> Signature | None:
+def load_signature(config, kind: str = "") -> Signature | None:
     """The configured signature, or None when there isn't one. Raises
-    SignatureError when there is one but its logo can't be used."""
+    SignatureError when there is one but its logo can't be used.
+
+    ``kind`` is the email's ("sequence" or "reply"; "" when unknown, which
+    counts as any email). With ``card_for: replies`` the html_file card goes
+    only on replies, and other email gets the logo card."""
     settings = _settings(config)
     logo = (getattr(settings, "logo", "") or "").strip()
     card_file = (getattr(settings, "html_file", "") or "").strip()
+    if card_file and getattr(settings, "card_for", "all") == "replies" and kind and kind != "reply":
+        card_file = ""
     if not logo and not card_file:
         return None
     company = getattr(getattr(config, "persona", None), "company", "") or ""

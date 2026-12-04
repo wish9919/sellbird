@@ -96,6 +96,16 @@ def _local_now() -> datetime:
     return datetime.now().astimezone()
 
 
+
+def _takes_kind(provider) -> bool:
+    """Whether the provider's send_email accepts ``kind`` (the signature
+    depends on it); test doubles and older providers may not."""
+    import inspect
+    try:
+        return "kind" in inspect.signature(provider.send_email).parameters
+    except (TypeError, ValueError):
+        return False
+
 class Sender:
     def __init__(
         self,
@@ -652,14 +662,15 @@ class Sender:
     async def _business_name(self, prospect) -> str:
         """What the emails call this prospect's business: the same name the
         Writer's first email used (sellbird.business_name)."""
-        said = ""
+        said = domain = ""
         if getattr(prospect, "company_id", ""):
             try:
                 company = await self.state.get_company(prospect.company_id)
                 said = (company.description or "") if company else ""
+                domain = (company.domain or "") if company else ""
             except Exception:
-                said = ""
-        return business_name(prospect.company, said)
+                said = domain = ""
+        return business_name(prospect.company, said, domain)
 
     async def _stage_campaign_native(self, campaign):
         """Render + schedule a draft campaign's emails into the outbox."""
@@ -1194,6 +1205,8 @@ class Sender:
                                                     error=f"held: {NO_HEADERS_HOLD}")
                 continue
             extra = {"headers": headers} if headers else {}
+            if _takes_kind(provider):
+                extra["kind"] = item.get("kind", "")
             try:
                 result = await provider.send_email(
                     item["to_email"], item["subject"], body,

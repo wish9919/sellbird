@@ -242,9 +242,10 @@ class GmailProvider(MailProvider):
         thread_ref: str = "",
         in_reply_to: str = "",
         headers=(),
+        kind: str = "",
     ) -> SendResult:
         try:
-            sig = load_signature(self.config)
+            sig = load_signature(self.config, kind)
         except SignatureError as e:
             return SendResult(ok=False, error=f"signature: {e}"[:300])
         msg = EmailMessage()

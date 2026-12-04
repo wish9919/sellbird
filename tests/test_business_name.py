@@ -83,3 +83,27 @@ async def test_the_sender_reads_the_name_from_what_the_business_says(tmp_path):
     p = SimpleNamespace(company="Acme Mobile Car Detailing", company_id=cid)
     assert await s._business_name(p) == "Acme Car Detailing"
     assert await s._business_name(SimpleNamespace(company="Acme Tint | Film", company_id="")) == "Acme Tint"
+
+
+@pytest.mark.parametrize("listed,domain,name", [
+    # the domain spells the leading words: that's the name they trade under
+    ("Acme Shine Ceramic Coating Springfield", "acmeshinedetailing.example", "Acme Shine"),
+    ("Acme Deal Tinting & Vehicle Paint Protection", "acmedealtinting.example", "Acme Deal Tinting"),
+    # the domain spells the whole name: keep it whole
+    ("Acme dark tint", "acmedarktint.example", "Acme dark tint"),
+    ("Q Auto Salon", "qautosalon.example", "Q Auto Salon"),
+    # never cut to a dangling generic word, or to one word
+    ("Acme Mobile Car Detailing", "acmemobile.example", "Acme Mobile Car Detailing"),
+    ("Mobile Car Wrap", "mobilecarwrap1.example", "Mobile Car Wrap"),
+    ("Acme Detailing Springfield", "acme.example", "Acme Detailing Springfield"),
+    # no domain: as before
+    ("Acme Shine Ceramic Coating Springfield", "", "Acme Shine Ceramic Coating Springfield"),
+])
+def test_the_domain_says_which_shorter_name_they_use(listed, domain, name):
+    assert business_name(listed, "", domain) == name
+
+
+def test_the_site_using_the_full_name_beats_the_domain():
+    assert business_name("Acme Shine Ceramic Coating Springfield",
+                         "Acme Shine Ceramic Coating Springfield polishes cars.",
+                         "acmeshine.example") == "Acme Shine Ceramic Coating Springfield"

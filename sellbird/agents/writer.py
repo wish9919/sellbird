@@ -559,7 +559,8 @@ class Writer:
                 company = await self.state.get_company(prospect.company_id)
             except Exception:
                 company = None
-        name = business_name(prospect.company, company.description if company else "")
+        name = business_name(prospect.company, company.description if company else "",
+                             company.domain if company else "")
         inbox_rule = ""
         if prospect.is_company_inbox:
             facts = [

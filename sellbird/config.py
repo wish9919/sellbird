@@ -255,6 +255,19 @@ class SignatureConfig(BaseModel):
     # where the postal address and opt-out line go; without it they go under
     # the card. When set, it replaces ``logo``, which isn't attached.
     html_file: str = ""
+    # Which emails get the html_file card: "all", or "replies" (answers to
+    # people who wrote back). With "replies", first emails and follow-ups
+    # carry the lighter logo card instead: a large designed card in a cold
+    # first email reads as marketing, to people and to spam filters.
+    card_for: str = "all"
+
+    @field_validator("card_for", mode="before")
+    @classmethod
+    def _card_for(cls, v):
+        v = (str(v or "all")).strip().lower()
+        if v not in ("all", "replies"):
+            raise ValueError("signature.card_for must be all or replies.")
+        return v
 
     @field_validator("logo", "alt", "link", "html_file", mode="before")
     @classmethod

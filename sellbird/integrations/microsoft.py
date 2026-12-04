@@ -275,6 +275,7 @@ class MicrosoftProvider(MailProvider):
         thread_ref: str = "",
         in_reply_to: str = "",
         headers=(),
+        kind: str = "",
     ) -> SendResult:
         """Draft, then send, so the RFC Message-ID is known (bounces and
         replies are matched on it). A reply is drafted with createReply on
@@ -283,7 +284,7 @@ class MicrosoftProvider(MailProvider):
         if headers:  # Graph sets its own; carries_headers is False
             return SendResult(ok=False, error="Microsoft 365 can't add custom headers")
         try:
-            sig = load_signature(self.config)
+            sig = load_signature(self.config, kind)
         except SignatureError as e:
             return SendResult(ok=False, error=f"signature: {e}"[:300])
         content = {

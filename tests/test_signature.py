@@ -471,3 +471,31 @@ async def test_smtp_sends_a_card_email_without_attachments(card, monkeypatch):
     assert result.ok
     assert [p.get_content_type() for p in sent[0].walk()] == [
         "multipart/alternative", "text/plain", "text/html"]
+
+
+def test_card_for_replies_keeps_cold_email_on_the_logo_card(logo, tmp_path):
+    card = tmp_path / "card.html"
+    card.write_text('<table><tr><td>Sam Tester</td></tr></table>')
+    settings = dict(logo=str(logo), html_file=str(card), card_for="replies")
+    cold = load_signature(config(**settings), "sequence")
+    reply = load_signature(config(**settings), "reply")
+    unknown = load_signature(config(**settings))
+    assert cold.card_html == "" and cold.data == logo.read_bytes()
+    assert reply.card_html and unknown.card_html
+    # "all" (the default) puts the card on every email, as before
+    assert load_signature(config(logo=str(logo), html_file=str(card)), "sequence").card_html
+    with pytest.raises(ValidationError):
+        SignatureConfig(card_for="sometimes")
+
+
+def test_the_sender_tells_a_provider_which_kind_it_sends():
+    from sellbird.agents.sender import _takes_kind
+
+    class New:
+        async def send_email(self, to, subject, body, thread_ref="", in_reply_to="", kind=""):
+            pass
+
+    class Old:
+        async def send_email(self, to, subject, body, thread_ref="", in_reply_to=""):
+            pass
+    assert _takes_kind(New()) and not _takes_kind(Old())

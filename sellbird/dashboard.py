@@ -2792,7 +2792,7 @@ async def outbox_preview(item_id: str):
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
         config = load_config()
-        sig = load_signature(config)
+        sig = load_signature(config, item.get("kind") or "")
     except SignatureError as e:
         return {"html": "", "problem": str(e)}
     except Exception:
