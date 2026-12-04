@@ -714,6 +714,14 @@ _CONVERSATION_COLUMNS = frozenset({
 })
 
 
+
+def _changing_link(url: str) -> bool:
+    """A redirect link that is different every time the same page is found."""
+    from urllib.parse import urlparse
+    parsed = urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    return (host == "google.com" or host.endswith(".google.com")) and parsed.path.startswith("/goto")
+
 class StateManager:
     def __init__(self, db_path: str | None = None):
         if not db_path:
@@ -1235,9 +1243,16 @@ class StateManager:
     async def add_mention(self, *, watch_id: str, term: str, watch_kind: str, source: str, url: str,
                           title: str = "", body: str = "", author: str = "", posted_at: str = "",
                           hint: str = "") -> str | None:
-        """Record one mention. None when that address was already recorded."""
+        """Record one mention. None when that address was already recorded,
+        or, for a link that changes on every search (Google's goto links),
+        when the same source already has a mention with that title."""
         mention_id = _new_id()
         async with self._connect() as db:
+            if _changing_link(url) and title:
+                async with db.execute("SELECT 1 FROM mentions WHERE source = ? AND title = ? LIMIT 1",
+                                      (source, title)) as found:
+                    if await found.fetchone():
+                        return None
             cursor = await db.execute(
                 "INSERT OR IGNORE INTO mentions (id, watch_id, term, watch_kind, source, url, title, body, "
                 "author, posted_at, hint, found_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

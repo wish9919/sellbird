@@ -342,3 +342,13 @@ async def test_dataforseo_google_redirects_become_the_real_page_and_errors_retry
     assert resolved["url"] == "https://forum.example/t/roofers" and resolved["author"] == "forum.example"
     # A redirect that leads nowhere keeps Google's link
     assert found["Example Roofing again"]["url"] == "https://google.com/goto?url=BROKEN"
+
+
+@pytest.mark.asyncio
+async def test_a_changing_google_link_is_not_recorded_twice(state):
+    watch = await mentions.add_watch(state, "Example Roofing")
+    common = dict(watch_id=watch["id"], term="Example Roofing", watch_kind="brand", source="web")
+    assert await state.add_mention(url="https://google.com/goto?url=AAA", title="Who does Example Roofing?", **common)
+    assert await state.add_mention(url="https://google.com/goto?url=BBB", title="Who does Example Roofing?", **common) is None
+    # an ordinary address with the same title is a different page
+    assert await state.add_mention(url="https://forum.example/t/2", title="Who does Example Roofing?", **common)
