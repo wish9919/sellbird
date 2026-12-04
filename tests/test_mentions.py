@@ -292,3 +292,19 @@ async def test_serper_is_still_used_first_when_both_are_set(state):
     env = {"SERPER_API_KEY": "k", "DATAFORSEO_LOGIN": "login", "DATAFORSEO_PASSWORD": "pw"}
     await mentions.check(state, _cfg(sources=["web"]), env=env, client=_web(calls), pause=_nothing)
     assert [c.url.host for c in calls] == ["google.serper.dev"]
+
+
+@pytest.mark.asyncio
+async def test_dataforseo_no_results_is_zero_found_not_a_failure(state):
+    await mentions.add_watch(state, "Example Roofing")
+    await mentions.add_watch(state, "Peakline Exteriors", "competitor")
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"tasks": [{"status_code": 40102, "status_message": "No Search Results."}]})
+    env = {"DATAFORSEO_LOGIN": "login", "DATAFORSEO_PASSWORD": "pw"}
+    report = await mentions.check(state, _cfg(sources=["web"]), env=env,
+                                  client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), pause=_nothing)
+    assert report["problems"] == [] and report["found"] == 0
+    assert len(seen) == 2          # every term was searched
