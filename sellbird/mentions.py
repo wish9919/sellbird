@@ -256,6 +256,30 @@ DATAFORSEO_TIMEOUT = 60.0
 DATAFORSEO_NO_RESULTS = 40102
 
 
+async def _real_url(client, url: str) -> str:
+    """Where a Google redirect link (google.com/goto?url=...) leads. DataForSEO
+    now returns those instead of the page itself, and a fresh one on every
+    search, so the same post would come back as new each time. Follows
+    Google's own redirects only, never fetching the page itself; keeps the
+    link as it was when that fails."""
+    current = url
+    for _ in range(3):
+        host = (urlparse(current).hostname or "").lower()
+        if not (host == "google.com" or host.endswith(".google.com")) or "/goto" not in current:
+            return current if current != url else url
+        try:
+            response = await client.get(current, follow_redirects=False, timeout=10.0,
+                                        headers={"User-Agent": "Mozilla/5.0"})
+        except httpx.HTTPError:
+            return url
+        location = response.headers.get("location", "")
+        if not location.startswith("http"):
+            return url
+        current = location
+    host = (urlparse(current).hostname or "").lower()
+    return current if not (host == "google.com" or host.endswith(".google.com")) else url
+
+
 async def _web(client, term, since, limit, env, location_code: int = 0) -> list[dict]:
     serper, tinyfish = _env(env, "SERPER_API_KEY"), _env(env, "TINYFISH_API_KEY")
     dataforseo = _dataforseo(env)
@@ -263,22 +287,28 @@ async def _web(client, term, since, limit, env, location_code: int = 0) -> list[
         days = (datetime.now(timezone.utc) - since).days
         base = ("https://sandbox.dataforseo.com/v3" if _env(env, "DATAFORSEO_SANDBOX")
                 else "https://api.dataforseo.com/v3")
-        response = await client.post(
-            f"{base}/serp/google/organic/live/advanced",
-            json=[{"keyword": f'"{term}"', "depth": min(max(limit, 10), 20), "language_code": "en",
-                   "location_code": location_code or DATAFORSEO_DEFAULT_LOCATION,
-                   "search_param": "&tbs=" + ("qdr:d" if days <= 1 else "qdr:w" if days <= 7 else "qdr:m")}],
-            auth=dataforseo, timeout=DATAFORSEO_TIMEOUT)
-        response.raise_for_status()
-        task = ((response.json() or {}).get("tasks") or [{}])[0] or {}
-        if int(task.get("status_code") or 0) == DATAFORSEO_NO_RESULTS:
+        for attempt in (1, 2):
+            response = await client.post(
+                f"{base}/serp/google/organic/live/advanced",
+                json=[{"keyword": f'"{term}"', "depth": min(max(limit, 10), 20), "language_code": "en",
+                       "location_code": location_code or DATAFORSEO_DEFAULT_LOCATION,
+                       "search_param": "&tbs=" + ("qdr:d" if days <= 1 else "qdr:w" if days <= 7 else "qdr:m")}],
+                auth=dataforseo, timeout=DATAFORSEO_TIMEOUT)
+            response.raise_for_status()
+            task = ((response.json() or {}).get("tasks") or [{}])[0] or {}
+            code = int(task.get("status_code") or 0)
+            if code < 50000 or attempt == 2:
+                break   # a 5xxxx is their search engine having a moment: one more try
+        if code == DATAFORSEO_NO_RESULTS:
             return []
-        if int(task.get("status_code") or 0) >= 40000:
-            raise RuntimeError(f"DataForSEO: {task.get('status_message') or task.get('status_code')}")
+        if code >= 40000:
+            raise RuntimeError(f"DataForSEO: {task.get('status_message') or code}")
         items = [i for r in (task.get("result") or []) if isinstance(r, dict)
                  for i in (r.get("items") or []) if isinstance(i, dict) and i.get("type") == "organic"]
-        rows = [(i.get("url"), i.get("title"), i.get("description"), i.get("timestamp") or "")
-                for i in items]
+        rows = []
+        for i in items[:limit]:
+            url = await _real_url(client, str(i.get("url") or ""))
+            rows.append((url, i.get("title"), i.get("description"), i.get("timestamp") or ""))
     elif serper:
         days = (datetime.now(timezone.utc) - since).days
         response = await client.post(

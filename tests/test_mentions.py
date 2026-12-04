@@ -308,3 +308,37 @@ async def test_dataforseo_no_results_is_zero_found_not_a_failure(state):
                                   client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), pause=_nothing)
     assert report["problems"] == [] and report["found"] == 0
     assert len(seen) == 2          # every term was searched
+
+
+@pytest.mark.asyncio
+async def test_dataforseo_google_redirects_become_the_real_page_and_errors_retry_once(state):
+    await mentions.add_watch(state, "Example Roofing")
+    tries = []
+
+    def handler(request):
+        host = request.url.host
+        if host == "api.dataforseo.com":
+            tries.append(1)
+            if len(tries) == 1:     # their search engine stumbles once
+                return httpx.Response(200, json={"tasks": [{"status_code": 50000, "status_message": "Internal SE Server Error."}]})
+            return httpx.Response(200, json={"tasks": [{"status_code": 20000, "result": [{"items": [
+                {"type": "organic", "url": "https://google.com/goto?url=TOKEN1", "domain": "google.com",
+                 "title": "Who does Example Roofing?", "description": "A forum thread."},
+                {"type": "organic", "url": "https://google.com/goto?url=BROKEN", "domain": "google.com",
+                 "title": "Example Roofing again", "description": "Another."}]}]}]})
+        if host == "google.com":
+            return httpx.Response(301, headers={"location": "https://www.google.com" + request.url.raw_path.decode()})
+        if host == "www.google.com" and "TOKEN1" in str(request.url):
+            return httpx.Response(302, headers={"location": "https://forum.example/t/roofers"})
+        if host == "www.google.com":
+            return httpx.Response(200, text="no redirect")
+        raise AssertionError(f"fetched the page itself: {request.url}")
+    env = {"DATAFORSEO_LOGIN": "login", "DATAFORSEO_PASSWORD": "pw"}
+    report = await mentions.check(state, _cfg(sources=["web"]), env=env,
+                                  client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), pause=_nothing)
+    assert report["problems"] == [] and len(tries) == 2
+    found = {m["title"]: m for m in await state.get_mentions()}
+    resolved = found["Who does Example Roofing?"]
+    assert resolved["url"] == "https://forum.example/t/roofers" and resolved["author"] == "forum.example"
+    # A redirect that leads nowhere keeps Google's link
+    assert found["Example Roofing again"]["url"] == "https://google.com/goto?url=BROKEN"
